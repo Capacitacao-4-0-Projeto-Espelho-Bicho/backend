@@ -136,14 +136,23 @@ def iniciar_nivelamento(usuario_id, competencia_id):
         ).limit(1))
         if concluida is not None:
             raise NivelamentoIndisponivel('O nivelamento desta competência já foi concluído.')
-        tarefas = db.session.scalars(
-            db.select(Tarefa).join(Habilidade, Habilidade.id == Tarefa.habilidade_id)
+        candidatas = db.session.execute(
+            db.select(Habilidade.id, Tarefa)
+            .outerjoin(Tarefa, Tarefa.habilidade_id == Habilidade.id)
             .where(Habilidade.competencia_id == competencia_id)
             .options(selectinload(Tarefa.alternativas))
             .order_by(Habilidade.ordem, Habilidade.id, Tarefa.ordem, Tarefa.id)
         ).all()
-        if not tarefas or any(len(t.alternativas) < 2 for t in tarefas):
-            raise NivelamentoIndisponivel('Esta competência ainda não tem questões de nivelamento completas.')
+        por_habilidade = {}
+        for habilidade_id, tarefa in candidatas:
+            selecionada = por_habilidade.setdefault(habilidade_id, None)
+            if selecionada is None and tarefa is not None and len(tarefa.alternativas) >= 2:
+                por_habilidade[habilidade_id] = tarefa
+        if not por_habilidade or None in por_habilidade.values():
+            raise NivelamentoIndisponivel(
+                'Cada habilidade da competência precisa ter uma questão de nivelamento completa.'
+            )
+        tarefas = list(por_habilidade.values())
         maximos = {t.id: max(a.pontuacao for a in t.alternativas) for t in tarefas}
         total = sum(maximos.values(), Decimal('0'))
         if total <= 0:
