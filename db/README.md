@@ -1,6 +1,6 @@
 # Banco e modelos
 
-A aplicação usa explicitamente o schema `capacitacao` nos 26 modelos SQLAlchemy.
+A aplicação usa explicitamente o schema `capacitacao` nos 24 modelos SQLAlchemy.
 `db/init.sql` é a fonte da instalação inicial, incluindo índices, dados de referência
  e o trigger de histórico. Não use `db.create_all()` para substituir a instalação:
  o trigger e os dados de referência são definidos no SQL.
@@ -133,11 +133,12 @@ Estão documentadas no grupo **Meu nivelamento** do Swagger `/dev`.
    `avaliacao_id`, `competencia_id`, `status` e `questoes` com alternativas.
    Pontuações, justificativas e nível atribuído à questão não são expostos.
 
-A primeira tentativa inclui todas as questões cadastradas das habilidades da
-competência, em todos os níveis. São ordenadas pela habilidade e depois pela
-questão, com os IDs como desempate; alternativas vêm por ordem. O conjunto
-inicial e o máximo de pontos por questão são registrados em `avaliacao_tarefa`.
-Questões novas não são acrescentadas à tentativa quando ela é retomada.
+Cada tentativa nova inclui uma questão por habilidade da competência. O serviço
+escolhe a primeira questão completa pela ordem cadastrada, usando o ID como
+desempate. Todas as habilidades precisam ter uma questão com pelo menos duas
+alternativas. O conjunto e o máximo de pontos por questão ficam registrados em
+`avaliacao_tarefa`. A retomada usa a seleção gravada, inclusive para avaliações
+abertas antes dessa regra.
 
 Competência não selecionada ou inativa retorna `404`. Sem questões completas,
 com máximo total zero, com nivelamento já concluído ou com reavaliação em
@@ -154,3 +155,51 @@ a conclusão, o cálculo do nível e a reavaliação ficam para a próxima etapa
 
 Veja [os fluxos completos de usuário, gestor e admin](../docs/fluxos-testes.md),
 com preparação, exemplos de JSON, permissões, isolamento e resultados esperados.
+
+## Trilhas de desenvolvimento
+
+`trilha` guarda uma versão da transição entre níveis consecutivos de uma
+competência. Os campos `nivel_origem_ordem` e `nivel_destino_ordem` referenciam
+a ordem do catálogo de níveis. Cadastre a versão como rascunho, adicione em
+`trilha_atividade` as atividades da mesma competência e ordens distintas, e
+publique com `UPDATE capacitacao.trilha SET publicada = true WHERE id = ...`.
+A publicação congela a versão e a lista ordenada de atividades. Para mudar
+essa lista, cadastre outra versão. As questões continuam no catálogo de
+atividades e o fluxo deve registrar o conjunto em `execucao_questao`.
+
+`usuario_trilha` guarda uma tentativa de uma versão publicada. A recomendação
+de cada atividade aponta para essa tentativa, e suas execuções e respostas
+usam as tabelas já existentes. A primeira questão sem resposta, na ordem da
+trilha e da atividade, determina a retomada. Ainda faltam os endpoints para
+criar a tentativa e suas execuções, receber respostas e aplicar a regra de
+promoção. Concluir uma tentativa no banco não altera automaticamente o nível.
+
+### Aplicar e testar
+
+No banco existente, aplique apenas `db/migrations/002_trilhas.sql` dentro
+de uma transação. O instalador local já carrega as migrações em uma transação.
+No editor SQL do Neon, coloque `BEGIN;` antes do conteúdo da migração e
+`COMMIT;` depois. O script `recriar_neon.sql` é destinado à recriação total dos
+schemas e remove os dados existentes.
+
+Com o `psql` e uma URL para o banco de testes:
+
+```bash
+psql -X --single-transaction -v ON_ERROR_STOP=1 "$DATABASE_URL" -f db/migrations/002_trilhas.sql
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -f scripts/testar_trilhas.sql
+venv/bin/python test_models.py
+```
+
+No Neon, também é possível colar e executar todo o conteúdo de
+`scripts/testar_trilhas.sql` de uma vez, depois da migração. O resultado esperado
+é o aviso de sucesso de publicação, tentativa única, resposta e retomada na
+segunda questão. O `ROLLBACK` remove os registros criados pelo teste. Como em
+qualquer inserção revertida no PostgreSQL, as sequências de IDs podem avançar.
+
+
+## Remoção dos questionários gerais
+
+Em bancos existentes, aplique `db/migrations/003_remover_questionarios.sql`
+em uma transação. A migração remove as cinco tabelas de questionários gerais e
+seus dados. A opção `RESTRICT` faz a migração falhar se houver dependências
+externas. No Neon, execute o conteúdo entre `BEGIN;` e `COMMIT;`.

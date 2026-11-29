@@ -94,7 +94,15 @@ class NivelamentoTest(unittest.TestCase):
 
     def test_inicia_retorna_e_preserva_conjunto_da_tentativa(self):
         self.selecionar(self.competencias)
-        segunda = self.tarefa(ordem=2); primeira = self.tarefa(ordem=1, pontos=2)
+        self.tarefa(ordem=2)
+        primeira = self.tarefa(ordem=1, pontos=2)
+        habilidade = Habilidade(competencia_id=self.competencias[0], nome='Outra habilidade', ordem=2)
+        db.session.add(habilidade)
+        db.session.commit()
+        self.assertEqual(self.iniciar().status_code, 409)
+        segunda = self.tarefa(ordem=3)
+        db.session.get(Tarefa, segunda).habilidade_id = habilidade.id
+        db.session.commit()
         outra = self.tarefa(indice=1)
         response = self.iniciar()
         self.assertEqual(response.status_code, 201, response.json)
@@ -108,7 +116,7 @@ class NivelamentoTest(unittest.TestCase):
         self.assertEqual(float(av.pontuacao_maxima), 5)
         links = db.session.scalars(db.select(AvaliacaoTarefa).where(AvaliacaoTarefa.avaliacao_id==av.id)).all()
         self.assertEqual(sorted(float(l.pontuacao_maxima) for l in links), [2,3])
-        self.tarefa(ordem=3)
+        self.tarefa(ordem=1)
         retomada = self.iniciar()
         self.assertEqual(retomada.status_code, 200)
         self.assertEqual(retomada.json, dados)

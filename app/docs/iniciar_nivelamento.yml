@@ -2,10 +2,10 @@ tags:
 - Meu nivelamento
 summary: Iniciar ou retomar nivelamento da competência
 description: Usa apenas o usuário do JWT e exige que a competência esteja selecionada
-  e ativa. Ao iniciar, usa todas as questões cadastradas das habilidades da competência,
-  em todos os níveis, ordenadas pela ordem da habilidade e depois da questão, com
-  IDs como desempate. Registra as questões e o máximo de pontos de cada uma para essa
-  tentativa. Exige pelo menos uma questão, ao menos duas alternativas por questão
+  e ativa. Uma nova avaliação inclui uma questão completa por habilidade da
+  competência. O serviço escolhe a primeira questão com pelo menos duas
+  alternativas pela ordem cadastrada e usa o ID como desempate. Registra as
+  questões e seus máximos para a tentativa. Exige cobertura de todas as habilidades
   e máximo total positivo. Chamadas repetidas retomam a mesma avaliação aberta, sem
   incluir questões cadastradas depois. Não retorna pontuações nem justificativas das
   alternativas. Competência já concluída não inicia automaticamente uma reavaliação.
@@ -58,12 +58,12 @@ responses:
                     texto: *id002
                     ordem: *id001
   201:
-    description: Avaliação criada com as questões da competência.
+    description: Avaliação criada com uma questão por habilidade da competência.
     schema: *id003
   404:
     description: Competência inexistente ou não selecionada pelo usuário.
   409:
-    description: Sem questões completas, máximo total zero, nivelamento já concluído,
+    description: Habilidade sem questão completa, máximo total zero, nivelamento já concluído,
       reavaliação aberta ou conflito de integridade. Nenhuma tentativa parcial é criada.
 parameters:
 - in: path
