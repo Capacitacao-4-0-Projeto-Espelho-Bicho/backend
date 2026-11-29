@@ -1,12 +1,13 @@
-"""Seleção pessoal de competências e início/retomada do nivelamento."""
-from decimal import Decimal
+"""Seleção de competências, respostas e resultado do nivelamento."""
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy.orm import selectinload
 
 from app.extensions import db
 from app.models import (
     User, Competencia, UsuarioCompetencia, AvaliacaoUsuario, AvaliacaoTarefa,
-    Tarefa, Habilidade, Nivel,
+    Tarefa, Habilidade, Nivel, Alternativa, RespostaTarefa, ProgressoUsuario,
 )
 from app.services.atividade_service import DadosInvalidos, inteiro
 
@@ -88,6 +89,10 @@ def salvar_escolhidas(usuario_id, dados):
 
 
 def serializar_avaliacao(avaliacao):
+    respondidas = dict(db.session.execute(
+        db.select(RespostaTarefa.tarefa_id, RespostaTarefa.alternativa_id)
+        .where(RespostaTarefa.avaliacao_id == avaliacao.id)
+    ).tuples().all())
     tarefas = db.session.scalars(
         db.select(Tarefa).join(AvaliacaoTarefa, AvaliacaoTarefa.tarefa_id == Tarefa.id)
         .join(Habilidade, Habilidade.id == Tarefa.habilidade_id)
@@ -103,6 +108,7 @@ def serializar_avaliacao(avaliacao):
                 'id': tarefa.id, 'habilidade_id': tarefa.habilidade_id,
                 'enunciado': tarefa.enunciado, 'instrucoes': tarefa.instrucoes,
                 'ordem': tarefa.ordem, 'tempo_estimado_min': tarefa.tempo_estimado_min,
+                **({'alternativa_escolhida_id': respondidas[tarefa.id]} if tarefa.id in respondidas else {}),
                 'alternativas': [
                     {'id': a.id, 'texto': a.texto, 'ordem': a.ordem}
                     for a in sorted(tarefa.alternativas, key=lambda a: a.ordem)
@@ -169,6 +175,116 @@ def iniciar_nivelamento(usuario_id, competencia_id):
         resultado = serializar_avaliacao(avaliacao)
         db.session.commit()
         return resultado, 201
+    except Exception:
+        db.session.rollback()
+        raise
+
+
+def obter_avaliacao_do_usuario(usuario_id, avaliacao_id):
+    bloquear_usuario(usuario_id)
+    avaliacao = db.session.scalar(db.select(AvaliacaoUsuario).where(
+        AvaliacaoUsuario.id == avaliacao_id,
+        AvaliacaoUsuario.usuario_id == usuario_id,
+        AvaliacaoUsuario.tipo == 'nivelamento',
+    ))
+    if avaliacao is None:
+        raise CompetenciaNaoSelecionada('Avaliação de nivelamento não encontrada.')
+    return avaliacao
+
+
+def salvar_resposta(usuario_id, avaliacao_id, tarefa_id, dados):
+    if not isinstance(dados, dict):
+        raise DadosInvalidos('Envie um objeto JSON com alternativa_id.')
+    alternativa_id = inteiro(dados.get('alternativa_id'), 'alternativa_id')
+    try:
+        avaliacao = obter_avaliacao_do_usuario(usuario_id, avaliacao_id)
+        vinculo = db.session.get(AvaliacaoTarefa, (avaliacao.id, tarefa_id))
+        if vinculo is None:
+            raise CompetenciaNaoSelecionada('Questão não encontrada nesta avaliação.')
+        resposta = db.session.scalar(db.select(RespostaTarefa).where(
+            RespostaTarefa.avaliacao_id == avaliacao.id, RespostaTarefa.tarefa_id == tarefa_id,
+        ))
+        repetida = resposta is not None and resposta.alternativa_id == alternativa_id
+        if avaliacao.status != 'em_andamento' and not (avaliacao.status == 'concluida' and repetida):
+            raise NivelamentoIndisponivel('A avaliação não aceita novas respostas.')
+        if not repetida:
+            alternativa = db.session.get(Alternativa, alternativa_id)
+            if alternativa is None or alternativa.tarefa_id != tarefa_id:
+                raise DadosInvalidos('A alternativa deve pertencer à questão informada.')
+            if alternativa.pontuacao > vinculo.pontuacao_maxima:
+                raise NivelamentoIndisponivel('A pontuação da alternativa excede o máximo salvo para a questão.')
+            if resposta is None:
+                resposta = RespostaTarefa(avaliacao_id=avaliacao.id, tarefa_id=tarefa_id)
+                db.session.add(resposta)
+            resposta.alternativa_id = alternativa.id
+            resposta.pontuacao_obtida = alternativa.pontuacao
+        db.session.commit()
+        return {'avaliacao_id': avaliacao_id, 'tarefa_id': tarefa_id, 'alternativa_id': alternativa_id}
+    except Exception:
+        db.session.rollback()
+        raise
+
+
+def concluir_nivelamento(usuario_id, avaliacao_id):
+    try:
+        avaliacao = obter_avaliacao_do_usuario(usuario_id, avaliacao_id)
+        if avaliacao.status == 'concluida':
+            nivel = db.session.get(Nivel, avaliacao.nivel_id) if avaliacao.nivel_id is not None else None
+            if nivel is None or None in (
+                avaliacao.pontuacao_total, avaliacao.pontuacao_maxima, avaliacao.percentual_pontuacao,
+            ):
+                raise NivelamentoIndisponivel('A avaliação concluída não tem resultado registrado.')
+        elif avaliacao.status == 'em_andamento':
+            pontos = db.session.scalars(
+                db.select(RespostaTarefa.pontuacao_obtida)
+                .select_from(AvaliacaoTarefa)
+                .outerjoin(RespostaTarefa, (RespostaTarefa.avaliacao_id == AvaliacaoTarefa.avaliacao_id)
+                           & (RespostaTarefa.tarefa_id == AvaliacaoTarefa.tarefa_id))
+                .where(AvaliacaoTarefa.avaliacao_id == avaliacao.id)
+            ).all()
+            if not pontos or None in pontos:
+                raise NivelamentoIndisponivel('Responda a todas as questões antes de concluir.')
+            total = sum(pontos, Decimal('0'))
+            maximo = avaliacao.pontuacao_maxima
+            if maximo is None or not 0 < maximo or total > maximo:
+                raise NivelamentoIndisponivel('A avaliação tem pontuação máxima inconsistente.')
+            percentual = (total * 100 / maximo).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            niveis = db.session.scalars(db.select(Nivel).where(
+                Nivel.pontuacao_minima <= percentual, Nivel.pontuacao_maxima >= percentual,
+            )).all()
+            if len(niveis) != 1:
+                raise NivelamentoIndisponivel('O percentual precisa corresponder a exatamente um nível do catálogo.')
+            nivel = niveis[0]
+            agora = datetime.now(timezone.utc).replace(tzinfo=None)
+            avaliacao.status = 'concluida'
+            avaliacao.data_conclusao = agora
+            avaliacao.pontuacao_total = total
+            avaliacao.percentual_pontuacao = percentual
+            avaliacao.nivel_id = nivel.id
+
+            progresso = db.session.get(ProgressoUsuario, (usuario_id, avaliacao.competencia_id))
+            if progresso is None:
+                progresso = ProgressoUsuario(usuario_id=usuario_id, competencia_id=avaliacao.competencia_id)
+                db.session.add(progresso)
+            progresso.avaliacao_id = avaliacao.id
+            progresso.nivel_atual = nivel.id
+            progresso.pontuacao_total = total
+            progresso.pontuacao_maxima = maximo
+            progresso.percentual_pontuacao = percentual
+            progresso.total_tarefas = len(pontos)
+            progresso.data_ultima_avaliacao = agora
+        else:
+            raise NivelamentoIndisponivel('A avaliação não pode ser concluída.')
+
+        resultado = {
+            'avaliacao_id': avaliacao.id, 'competencia_id': avaliacao.competencia_id,
+            'status': avaliacao.status, 'nivel': {'id': nivel.id, 'nome': nivel.nome},
+            'pontuacao_total': float(avaliacao.pontuacao_total),
+            'pontuacao_maxima': float(avaliacao.pontuacao_maxima),
+            'percentual_pontuacao': float(avaliacao.percentual_pontuacao),
+        }
+        db.session.commit()
+        return resultado
     except Exception:
         db.session.rollback()
         raise

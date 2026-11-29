@@ -110,8 +110,7 @@ nenhuma parte da questão fica gravada. Usuários comuns recebem `403`.
 
 Essa rota alimenta `tarefa`/`alternativa`, usadas no nivelamento, e não
 `atividade`/`atividade_questao`, usadas nas atividades de desenvolvimento.
-Não exige migração: as tabelas já fazem parte de `init.sql`. A execução da
-avaliação pelo usuário e o cálculo do resultado ainda não estão implementados.
+Não exige migração: as tabelas já fazem parte de `init.sql`. O fluxo de resposta e conclusão está descrito na próxima seção.
 
 ## Competências escolhidas e início de nivelamento
 
@@ -148,8 +147,18 @@ precisa ser positivo. Qualquer falha reverte a criação completa da avaliação
 Seleção e início usam o mesmo bloqueio por usuário para coordenar chamadas
 concorrentes, além do índice que impede duas avaliações abertas por competência.
 
-As tabelas já existem; esta entrega não exige migração. O envio de respostas,
-a conclusão, o cálculo do nível e a reavaliação ficam para a próxima etapa.
+Para salvar uma escolha, use
+`PUT /api/usuarios/me/nivelamentos/{avaliacao_id}/questoes/{tarefa_id}/resposta`
+com `{"alternativa_id": 1}`, usando os IDs retornados ao abrir a avaliação.
+A resposta pode ser alterada enquanto a avaliação estiver aberta. A retomada
+inclui `alternativa_escolhida_id` nas questões já respondidas.
+
+Depois de responder tudo, chame
+`POST /api/usuarios/me/nivelamentos/{avaliacao_id}/concluir` sem corpo.
+O servidor soma os pontos salvos, divide pelo máximo da tentativa, arredonda
+o percentual a duas casas e aplica a faixa cadastrada no nível. O resultado
+e o progresso são gravados na mesma transação. A conclusão pode ser repetida
+para consultar o resultado. A reavaliação ainda não tem rota.
 
 ## Roteiro manual por perfil
 

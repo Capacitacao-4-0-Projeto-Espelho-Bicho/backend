@@ -1,0 +1,48 @@
+tags:
+- Meu nivelamento
+summary: Concluir o nivelamento e obter o nível da competência
+description: Requer uma resposta para cada questão. Soma os pontos, calcula o
+  percentual e grava o nível e o progresso. Repetir a chamada retorna o resultado salvo.
+produces:
+- application/json
+security:
+- BearerAuth: []
+parameters:
+- in: path
+  name: avaliacao_id
+  required: true
+  type: integer
+responses:
+  200:
+    description: Resultado do nivelamento.
+    schema:
+      type: object
+      properties:
+        avaliacao_id:
+          type: integer
+        competencia_id:
+          type: integer
+        status:
+          type: string
+          example: concluida
+        pontuacao_total:
+          type: number
+        pontuacao_maxima:
+          type: number
+        percentual_pontuacao:
+          type: number
+        nivel:
+          type: object
+          properties:
+            id:
+              type: integer
+            nome:
+              type: string
+  401:
+    description: Token ausente ou expirado.
+  403:
+    description: Papel sem permissão.
+  404:
+    description: Avaliação indisponível para o usuário.
+  409:
+    description: Questões pendentes, avaliação cancelada ou resultado inconsistente.

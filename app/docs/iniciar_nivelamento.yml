@@ -10,7 +10,7 @@ description: Usa apenas o usuário do JWT e exige que a competência esteja sele
   incluir questões cadastradas depois. Não retorna pontuações nem justificativas das
   alternativas. Competência já concluída não inicia automaticamente uma reavaliação.
   Remover uma escolha não apaga a tentativa, mas bloqueia a retomada até reativar
-  a seleção. Ainda não recebe respostas nem conclui a avaliação.
+  a seleção. Questões já respondidas incluem alternativa_escolhida_id.
 produces:
 - application/json
 security:
@@ -45,6 +45,7 @@ responses:
               instrucoes:
                 type: string
                 x-nullable: true
+              alternativa_escolhida_id: *id001
               ordem: *id001
               tempo_estimado_min:
                 type: integer
