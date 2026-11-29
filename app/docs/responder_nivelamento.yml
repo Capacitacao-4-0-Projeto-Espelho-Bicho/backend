@@ -1,0 +1,54 @@
+tags:
+- Meu nivelamento
+summary: Salvar a alternativa escolhida em uma questão do nivelamento
+description: Envie o ID da alternativa da própria questão. A escolha pode ser alterada
+  até a conclusão. O servidor registra os pontos sem retorná-los na resposta.
+consumes:
+- application/json
+produces:
+- application/json
+security:
+- BearerAuth: []
+parameters:
+- in: path
+  name: avaliacao_id
+  required: true
+  type: integer
+- in: path
+  name: tarefa_id
+  required: true
+  type: integer
+- in: body
+  name: resposta
+  required: true
+  schema:
+    type: object
+    required: [alternativa_id]
+    properties:
+      alternativa_id:
+        type: integer
+        minimum: 1
+    example:
+      alternativa_id: 1
+responses:
+  200:
+    description: Alternativa registrada.
+    schema:
+      type: object
+      properties:
+        avaliacao_id:
+          type: integer
+        tarefa_id:
+          type: integer
+        alternativa_id:
+          type: integer
+  400:
+    description: JSON inválido ou alternativa de outra questão.
+  401:
+    description: Token ausente ou expirado.
+  403:
+    description: Papel sem permissão.
+  404:
+    description: Avaliação ou questão indisponível para o usuário.
+  409:
+    description: Avaliação fechada ou resposta incompatível com a tentativa.

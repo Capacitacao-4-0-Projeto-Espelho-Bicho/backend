@@ -1,6 +1,6 @@
 # Funcionamento do banco de capacitação
 
-A aplicação implementa cadastro, login, catálogo, seleção de competências, abertura e retomada do nivelamento e cadastro e consulta de atividades. O esquema também prevê o envio de respostas, o cálculo do nível, as recomendações e a execução das atividades. Esses fluxos ainda não têm rotas no backend atual.
+A aplicação implementa cadastro, login, catálogo, seleção de competências, abertura e retomada do nivelamento e cadastro e consulta de atividades. O nivelamento também aceita respostas e grava o resultado. As recomendações e a execução das atividades ainda não têm rotas no backend atual.
 
 O [diagrama ER](banco-er.md) cobre as 24 tabelas do schema `capacitacao`. A referência estrutural é [recriar_neon.sql](../output/sql/recriar_neon.sql), que tem a mesma instalação de [db/init.sql](../db/init.sql). O script do Neon começa removendo os schemas `public` e `capacitacao` com `CASCADE`, eliminando também as contas e dados existentes nesses schemas. Ele repõe apenas o catálogo inicial. A versão efetivamente implantada e a população das tabelas não foram verificadas neste levantamento.
 
@@ -29,7 +29,7 @@ Em `PUT /api/usuarios/me/competencias`, o usuário envia a lista completa de IDs
 2. `POST /api/usuarios/me/competencias/{id}/nivelamento` só abre uma avaliação para competência escolhida e ativa. O serviço bloqueia a linha do usuário para coordenar chamadas concorrentes com a seleção de competências. Um índice parcial garante no máximo uma avaliação em andamento por usuário e competência. [Abertura da tentativa](../app/services/nivelamento_service.py#L115) · [Índice de avaliação aberta](../output/sql/recriar_neon.sql)
 3. Em uma tentativa nova, o backend seleciona uma questão por habilidade, escolhendo a primeira com pelo menos duas alternativas pela ordem cadastrada, com ID como desempate. O início retorna `409` se alguma habilidade estiver sem questão completa ou se a soma dos máximos for zero. Com o lote de criatividade, uma tentativa nova retorna seis questões, uma para cada habilidade. [Seleção atual](../app/services/nivelamento_service.py#L139)
 4. O backend cria `avaliacao_usuario` com status `em_andamento` e grava em `avaliacao_tarefa` cada questão escolhida e seu máximo, calculado pela alternativa de maior pontuação. O máximo total é a soma desses valores. A criação é atômica. Na retomada, o backend recupera os mesmos IDs e lê os enunciados e alternativas do cadastro atual. Assim, a composição e os máximos ficam registrados, mas o texto das questões e as opções não são copiados para a tentativa. A API do usuário mostra as questões e opções sem pontuações ou justificativas. [Serialização e persistência](../app/services/nivelamento_service.py#L90)
-5. O fluxo atual termina na entrega das questões. O banco já tem `resposta_tarefa` para a alternativa marcada e os pontos obtidos e `progresso_usuario` para o resultado vigente por competência. Ainda faltam as rotas de resposta e conclusão e a lógica que calcula o percentual, aplica as faixas de `nivel` e atualiza o progresso. Se existir uma tentativa concluída no banco, o serviço impede um novo nivelamento inicial. [Tabelas de respostas e progresso](../output/sql/recriar_neon.sql)
+5. O usuário salva cada escolha em `resposta_tarefa` pela rota `PUT /api/usuarios/me/nivelamentos/{avaliacao_id}/questoes/{tarefa_id}/resposta`. O servidor copia os pontos da alternativa. A rota `POST /api/usuarios/me/nivelamentos/{avaliacao_id}/concluir` exige todas as respostas, calcula o percentual, aplica as faixas de `nivel` e grava a conclusão e o resultado vigente em `progresso_usuario` na mesma transação. [Serviço de nivelamento](../app/services/nivelamento_service.py)
 
 ## 4. Atividades de desenvolvimento
 
@@ -59,7 +59,7 @@ Essas cinco tabelas ainda não sustentam endpoints de recomendação, início, r
 | Nivelamento | `usuario_competencia`, `tarefa`, `alternativa`, `avaliacao_usuario`, `avaliacao_tarefa` | Em uso no cadastro editorial, escolha de competências e abertura ou retomada de tentativas. |
 | Atividades | `atividade`, `atividade_questao`, `atividade_alternativa` | Em uso no cadastro e nas consultas do catálogo de atividades. |
 | Histórico de perfil | `historico_perfil` | Tem uso pelo trigger do PostgreSQL quando o contexto do perfil muda. A API atual não lê esse histórico. |
-| Conclusão do nivelamento | `resposta_tarefa`, `progresso_usuario` | Sem fluxo ativo na API. Têm função direta no envio de respostas e na consulta do nível vigente por competência. |
+| Conclusão do nivelamento | `resposta_tarefa`, `progresso_usuario` | Em uso para salvar a alternativa escolhida, calcular o resultado e atualizar o nível vigente por competência. |
 | Recomendações, entregas e avaliação de atividades | `recomendacao`, `execucao`, `execucao_questao`, `resposta_atividade`, `feedback_atividade` | Sem fluxo ativo na API. São necessárias para implementar as etapas de recomendação e entrega conforme o desenho atual. |
 | Trilhas de desenvolvimento | `trilha`, `trilha_atividade`, `usuario_trilha` | Estrutura para versionar atividades, manter a ordem e acompanhar a tentativa. O fluxo na API ainda não está ativo. |
 
