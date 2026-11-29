@@ -1,6 +1,6 @@
 # Banco e modelos
 
-A aplicação usa explicitamente o schema `capacitacao` nos 24 modelos SQLAlchemy.
+A aplicação usa explicitamente o schema `capacitacao` nos 25 modelos SQLAlchemy.
 `db/init.sql` é a fonte da instalação inicial, incluindo índices, dados de referência
  e o trigger de histórico. Não use `db.create_all()` para substituir a instalação:
  o trigger e os dados de referência são definidos no SQL.
@@ -212,3 +212,25 @@ Em bancos existentes, aplique `db/migrations/003_remover_questionarios.sql`
 em uma transação. A migração remove as cinco tabelas de questionários gerais e
 seus dados. A opção `RESTRICT` faz a migração falhar se houver dependências
 externas. No Neon, execute o conteúdo entre `BEGIN;` e `COMMIT;`.
+
+
+## Embeddings de atividades
+
+Em bancos existentes, aplique `db/migrations/004_atividade_embedding.sql`.
+Depois de aplicar a migração e carregar `output/sql/criatividade_atividades.sql`,
+execute `output/sql/criatividade_embeddings.sql`. A carga registra 60 vetores
+de 768 componentes, um por código e versão da fonte. Ela pode ser repetida
+para vincular atividades importadas depois. Os seis códigos do lote de
+nivelamento ficam sem vínculo com `atividade`. `versao_fonte` identifica
+o arquivo de origem. O CSV não identifica o modelo que gerou os vetores.
+
+Para conferir a carga:
+
+```sql
+SELECT count(*) AS vetores, count(atividade_id) AS vinculados
+FROM capacitacao.atividade_embedding
+WHERE versao_fonte = 'v2_tarefas_embeddings';
+```
+
+Com o catálogo de criatividade carregado, o esperado é 60 vetores e 54
+vínculos.
