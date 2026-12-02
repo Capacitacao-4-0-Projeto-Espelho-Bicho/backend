@@ -1,0 +1,55 @@
+Registra um sinal de engajamento da conta autenticada.
+---
+tags:
+  - Engajamento
+security:
+  - BearerAuth: []
+consumes:
+  - application/json
+parameters:
+  - in: body
+    name: evento
+    required: true
+    schema:
+      type: object
+      required: [evento_id, nome_evento, ocorrido_em]
+      properties:
+        evento_id:
+          type: string
+          format: uuid
+        nome_evento:
+          type: string
+          enum: [competencias_salvas, nivelamento_iniciado, nivelamento_concluido, trilha_aberta, trilha_tempo_foco, tempo_disponivel_selecionado, etapa_iniciada, etapa_adiada, etapa_recusada, incentivo_exibido, incentivo_aceito, incentivo_dispensado]
+        ocorrido_em:
+          type: string
+          format: date-time
+        competencia_id:
+          type: integer
+          description: Obrigatória para eventos de trilha e nivelamento.
+        nivel_origem:
+          type: integer
+          minimum: 1
+          maximum: 4
+          description: Obrigatório para eventos de trilha.
+        dados:
+          type: object
+          description: Campos específicos do evento. Omita texto livre.
+      example:
+        evento_id: acf5df20-3529-401b-a378-76bf1bd5ee83
+        nome_evento: trilha_tempo_foco
+        ocorrido_em: '2026-12-02T18:00:00.000Z'
+        competencia_id: 3
+        nivel_origem: 1
+        dados:
+          duracao_ms: 9500
+responses:
+  204:
+    description: Evento registrado ou já recebido.
+  400:
+    description: Corpo ou dados do evento inválidos.
+  401:
+    description: Conta sem autenticação válida.
+  404:
+    description: Competência não selecionada pela conta.
+  409:
+    description: Conflito de integridade ao registrar o evento.

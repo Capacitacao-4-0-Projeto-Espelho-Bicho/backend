@@ -21,3 +21,4 @@ from app.models.feedback_atividade import FeedbackAtividade
 from app.models.resposta_atividade import RespostaAtividade
 from app.models.trilha import Trilha, TrilhaAtividade, UsuarioTrilha
 from app.models.atividade_embedding import AtividadeEmbedding
+from app.models.evento_usuario import EventoUsuario
