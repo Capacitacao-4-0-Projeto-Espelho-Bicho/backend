@@ -22,3 +22,9 @@ def registrar_comandos(app):
         usuario.papel = papel
         db.session.commit()
         click.echo(f'Perfil atualizado para {papel}.')
+
+    @app.cli.command('carregar-tarefas')
+    def carregar_tarefas_cmd():
+        """Grava em atividade as tarefas do recomendador que ainda não estão no banco."""
+        from app.services.recomendador import carregar_tarefas
+        click.echo(f'{carregar_tarefas()} tarefas carregadas.')

@@ -1,0 +1,41 @@
+tags:
+- Recomendações
+summary: Obter as tarefas recomendadas da competência
+description: Devolve as tarefas de cada habilidade e grava em recomendacao as que faltam. Repetir devolve as mesmas. Se o nível ou o tempo mudou, troca só as que não foram feitas. A lista vem vazia se a competência não tem tarefas.
+consumes:
+- application/json
+produces:
+- application/json
+security:
+- BearerAuth: []
+parameters:
+- in: path
+  name: competencia_id
+  required: true
+  type: integer
+  minimum: 1
+- in: body
+  name: body
+  required: false
+  schema:
+    type: object
+    properties:
+      tempo:
+        type: integer
+        enum: [1, 2, 3]
+        default: 2
+responses:
+  200:
+    description: Tarefas por habilidade.
+  400:
+    description: Dados inválidos.
+  401:
+    description: Token ausente/expirado ou conta inexistente/inativa.
+  403:
+    description: Papel sem permissão.
+  404:
+    description: Registro inexistente, de outra pessoa ou de competência não selecionada.
+  409:
+    description: Estado atual não permite a ação, ou conflito de integridade.
+  422:
+    description: Token inválido ou diferente de acesso.
