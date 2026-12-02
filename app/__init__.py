@@ -69,6 +69,7 @@ def create_app(config=None):
     from .routes.usuarios import usuarios_bp
     from .routes.tarefas import tarefas_bp
     from .routes.nivelamento import nivelamento_bp
+    from .routes.engajamento import engajamento_bp
     from .cli import registrar_comandos
 
     app.register_blueprint(
@@ -81,6 +82,7 @@ def create_app(config=None):
     app.register_blueprint(usuarios_bp, url_prefix="/api")
     app.register_blueprint(tarefas_bp, url_prefix="/api")
     app.register_blueprint(nivelamento_bp, url_prefix="/api")
+    app.register_blueprint(engajamento_bp, url_prefix="/api")
     registrar_comandos(app)
 
     return app
