@@ -62,8 +62,9 @@ class DatabaseIntegrationTest(unittest.TestCase):
 
     def test_models_match_database(self):
         sa.orm.configure_mappers()
-        reflected = sa.MetaData(schema='capacitacao')
-        reflected.reflect(db.engine)
+        reflected = sa.MetaData()
+        for schema in ('capacitacao', 'engajamento'):
+            reflected.reflect(db.engine, schema=schema)
         self.assertEqual(set(db.metadata.tables), set(reflected.tables))
         for name, table in db.metadata.tables.items():
             actual = reflected.tables[name]
@@ -71,7 +72,10 @@ class DatabaseIntegrationTest(unittest.TestCase):
             for column in table.columns:
                 other = actual.c[column.name]
                 self.assertEqual(column.nullable, other.nullable, f'{name}.{column.name}')
-                self.assertEqual(str(column.type), str(other.type))
+                self.assertEqual(
+                    column.type.compile(dialect=db.engine.dialect),
+                    other.type.compile(dialect=db.engine.dialect),
+                )
             self.assertEqual(set(table.primary_key.columns.keys()), set(actual.primary_key.columns.keys()))
             def fks(t):
                 return {(tuple(f.column_keys), tuple(e.target_fullname for e in f.elements), f.ondelete)

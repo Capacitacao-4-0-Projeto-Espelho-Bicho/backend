@@ -16,6 +16,7 @@ class Atividade(db.Model):
     recursos = db.Column(sa.VARCHAR(length=30), nullable=False, server_default=sa.text("'qualquer'::character varying"))
     interlocutores = db.Column(sa.VARCHAR(length=30), nullable=False, server_default=sa.text("'qualquer'::character varying"))
     descricao = db.Column(sa.TEXT(), nullable=True)
+    codigo = db.Column(sa.VARCHAR(length=30), nullable=True)
     data_criado = db.Column(sa.TIMESTAMP(), nullable=False, server_default=sa.text('CURRENT_TIMESTAMP'))
     __table_args__ = (
         sa.ForeignKeyConstraint(['competencia_id'], ['capacitacao.competencia.id'], name='atividade_competencia_id_fkey'),
@@ -23,6 +24,7 @@ class Atividade(db.Model):
         sa.CheckConstraint('duracao_min > 0', name='atividade_duracao_min_check'),
         sa.ForeignKeyConstraint(['habilidade_id'], ['capacitacao.habilidade.id'], name='atividade_habilidade_id_fkey'),
         sa.ForeignKeyConstraint(['habilidade_id', 'competencia_id'], ['capacitacao.habilidade.id', 'capacitacao.habilidade.competencia_id'], name='fk_atividade_habilidade_competencia'),
+        sa.Index('uq_atividade_codigo', 'codigo', unique=True),
         sa.UniqueConstraint('id', 'competencia_id', name='uq_atividade_id_competencia'),
         {'schema': 'capacitacao'},
     )

@@ -1,0 +1,4 @@
+# Só para treinar/exportar; a API não precisa destas dependências.
+scikit-learn==1.6.1
+joblib
+pandas
