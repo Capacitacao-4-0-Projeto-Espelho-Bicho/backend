@@ -1,7 +1,7 @@
 tags:
 - Recomendações
 summary: Obter as tarefas recomendadas da competência
-description: Devolve as tarefas de cada habilidade e grava em recomendacao as que faltam. Repetir devolve as mesmas. Se o nível ou o tempo mudou, troca só as que não foram feitas. A lista vem vazia se a competência não tem tarefas.
+description: Devolve as tarefas de cada habilidade e grava em recomendacao as que faltam. Repetir devolve as mesmas. Se o nível ou o tempo mudou, troca só as que não foram feitas. O tempo vem do perfil da pessoa e volta em `tempo`. A lista vem vazia se a competência não tem tarefas.
 consumes:
 - application/json
 produces:
@@ -23,7 +23,10 @@ parameters:
       tempo:
         type: integer
         enum: [1, 2, 3]
-        default: 2
+        description: >-
+          Faixa de tempo (1 = até 15 min, 2 = 15 a 45 min, 3 = mais de 45 min). Omitido, vale o
+          tempo do perfil (perfil_usuario.tempo). Enviado, a faixa é gravada no perfil e as
+          tarefas ainda não feitas se ajustam a ela.
 responses:
   200:
     description: Tarefas por habilidade.

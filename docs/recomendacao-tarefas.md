@@ -26,6 +26,11 @@ As seções seguintes são o estudo original; onde divergirem, vale esta.
 - **Resultado:** concluir exige todas as respostas e a utilidade (1 a 5), gravadas na mesma transação em `execucao`,
   `execucao_questao`, `resposta_atividade` (pontos da época) e `feedback_atividade`. `data_inicio` vem da duração medida no navegador.
 - **Envio que falha** (token de 15 min, rede, 5xx): o front guarda a conclusão por pessoa e reenvia antes de buscar as tarefas.
+- **Tempo (02/12/2026):** vem de `perfil_usuario.tempo`, o do cadastro, convertido para as faixas do modelo
+  (`ate_15_min` → 1, `15_a_45_min` → 2, `mais_45_min` → 3; quem tem 30 a 45 min fica na faixa 2). As rotas não precisam
+  receber `tempo`. Quando recebem (a pessoa trocou a faixa em "Quanto tempo você tem agora?"), a faixa é gravada no perfil
+  (`origem_atualizacao = 'recomendacao'`, o valor anterior vai para `historico_perfil`) e as tarefas ainda não feitas se ajustam.
+  Sem perfil, vale a faixa 2 e nada é gravado. Assim a mesma conta vê as mesmas tarefas em qualquer aparelho.
 - **Ainda não gravado:** a confirmação da medalha.
 
 ## Em uma frase

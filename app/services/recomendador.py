@@ -10,6 +10,10 @@ QUANTIDADE vagas (`ordem`) por `rodada`:
   concluida / pulada   fecham a vaga
   recusada   saiu a pedido da pessoa; a vaga recebe outra
   cancelada  saiu porque o nível ou o tempo mudou, ou a rodada foi desfeita
+
+O tempo vem do perfil (perfil_usuario.tempo, escolhido no cadastro). Quando o corpo traz `tempo`,
+a pessoa trocou a faixa na sub-trilha: o perfil é atualizado e o trigger guarda o valor anterior em
+historico_perfil. Assim a mesma conta recebe as mesmas tarefas em qualquer aparelho.
 """
 import json
 from datetime import datetime, timedelta, timezone
@@ -20,7 +24,7 @@ from pathlib import Path
 from app.extensions import db
 from app.models import (
     Atividade, AtividadeAlternativa, AtividadeQuestao, Execucao, ExecucaoQuestao, FeedbackAtividade,
-    Habilidade, ProgressoUsuario, Recomendacao, RespostaAtividade, UsuarioCompetencia,
+    Habilidade, PerfilUsuario, ProgressoUsuario, Recomendacao, RespostaAtividade, UsuarioCompetencia,
 )
 from app.services.atividade_service import DadosInvalidos, inteiro
 from app.services.nivelamento_service import bloquear_usuario
@@ -30,6 +34,9 @@ QUANTIDADE = 3
 TEMPO_PADRAO = 2
 MINUTOS = {1: 10, 2: 25, 3: 45}
 TEMPO_VALOR = {1: 'ate_15_min', 2: '15_a_30_min', 3: '30_a_60_min'}
+# As faixas do cadastro não são as do modelo; quem tem 30 a 45 min fica na faixa 2 (15 a 30 min).
+FAIXA_DO_PERFIL = {'ate_15_min': 1, '15_a_45_min': 2, 'mais_45_min': 3}
+PERFIL_DA_FAIXA = {faixa: valor for valor, faixa in FAIXA_DO_PERFIL.items()}
 MOTIVO_MAX = 500
 DURACAO_MAX_SEG = 24 * 60 * 60
 
@@ -89,16 +96,29 @@ def carregar_tarefas():
 
 
 def ler_situacao(dados, permitir_nivel=False):
-    """(tempo, nível forçado) do corpo. O nível só pode ser forçado em desenvolvimento."""
+    """(tempo, nível forçado) do corpo. Sem `tempo`, vale o do perfil (resolver_tempo).
+    O nível só pode ser forçado em desenvolvimento."""
     if not isinstance(dados, dict):
         raise DadosInvalidos('Envie um objeto JSON válido.')
     tempo = dados.get('tempo')
-    tempo = TEMPO_PADRAO if tempo is None else inteiro(tempo, 'tempo')
-    if tempo > 3:
+    if tempo is not None and inteiro(tempo, 'tempo') > 3:
         raise DadosInvalidos('tempo deve ser 1, 2 ou 3.')
     nivel = dados.get('nivel') if permitir_nivel else None
     if nivel is not None and inteiro(nivel, 'nivel') > 4:
         raise DadosInvalidos('nivel deve ser de 1 a 4.')
+    return tempo, nivel
+
+
+def resolver_tempo(usuario_id, situacao):
+    """Troca o tempo do corpo pelo do perfil. Com tempo no corpo, grava a nova faixa no perfil."""
+    tempo, nivel = situacao
+    perfil = db.session.scalar(db.select(PerfilUsuario).where(PerfilUsuario.usuario_id == usuario_id))
+    if tempo is None:
+        return (FAIXA_DO_PERFIL.get(perfil.tempo, TEMPO_PADRAO) if perfil else TEMPO_PADRAO), nivel
+    if perfil is not None and perfil.tempo != PERFIL_DA_FAIXA[tempo]:
+        perfil.tempo = PERFIL_DA_FAIXA[tempo]
+        perfil.origem_atualizacao = 'recomendacao'
+        db.session.flush()
     return tempo, nivel
 
 
@@ -230,10 +250,11 @@ def gravar(func):
 @gravar
 def recomendar_competencia(usuario_id, competencia_id, situacao):
     exigir_competencia(usuario_id, competencia_id)
+    situacao = resolver_tempo(usuario_id, situacao)
     habilidades = db.session.scalars(db.select(Habilidade).where(
         Habilidade.competencia_id == competencia_id).order_by(Habilidade.ordem)).all()
     subs = [preencher(usuario_id, h, *situacao) for h in habilidades]
-    return {'competencia_id': competencia_id, 'habilidades': [s for s in subs if s]}
+    return {'competencia_id': competencia_id, 'tempo': situacao[0], 'habilidades': [s for s in subs if s]}
 
 
 def obter_habilidade(usuario_id, habilidade_id):
@@ -312,6 +333,7 @@ def decidir(usuario_id, recomendacao_id, dados, situacao):
     if rec is None:
         raise NaoEncontrado('Recomendação não encontrada.')
     habilidade = obter_habilidade(usuario_id, rec.habilidade_id)
+    situacao = resolver_tempo(usuario_id, situacao)
     if rec.rodada != rodada_atual(historico(usuario_id, habilidade.id)):
         raise Conflito('Esta tarefa não é da rodada atual.')
     if rec.status == 'gerada':
@@ -328,6 +350,7 @@ def decidir(usuario_id, recomendacao_id, dados, situacao):
 @gravar
 def refazer(usuario_id, habilidade_id, situacao):
     habilidade = obter_habilidade(usuario_id, habilidade_id)
+    situacao = resolver_tempo(usuario_id, situacao)
     if not historico(usuario_id, habilidade_id):
         raise Conflito('Esta sub-trilha ainda não tem tarefas.')
     return preencher(usuario_id, habilidade, *situacao, True)
@@ -336,6 +359,7 @@ def refazer(usuario_id, habilidade_id, situacao):
 @gravar
 def desfazer_refazer(usuario_id, habilidade_id, situacao):
     habilidade = obter_habilidade(usuario_id, habilidade_id)
+    situacao = resolver_tempo(usuario_id, situacao)
     linhas = historico(usuario_id, habilidade_id)
     rodada = rodada_atual(linhas)
     novas = [r for r in linhas if r.rodada == rodada and r.status != 'cancelada']

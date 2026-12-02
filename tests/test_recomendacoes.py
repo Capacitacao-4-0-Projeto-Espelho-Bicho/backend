@@ -13,7 +13,8 @@ from app import create_app
 from app.extensions import db
 from app.models import (
     Atividade, AtividadeAlternativa, AtividadeQuestao, AvaliacaoUsuario, Execucao, ExecucaoQuestao,
-    FeedbackAtividade, ProgressoUsuario, Recomendacao, RespostaAtividade, User, UsuarioCompetencia,
+    FeedbackAtividade, HistoricoPerfil, PerfilUsuario, ProgressoUsuario, Recomendacao, RespostaAtividade, User,
+    UsuarioCompetencia,
 )
 from app.services import recomendador as servico
 
@@ -110,6 +111,25 @@ class RecomendacoesTest(unittest.TestCase):
     def codigos(sub):
         return [t['tarefa']['codigo'] for t in sub['tarefas']]
 
+    def perfil(self, tempo, i=0):
+        db.session.add(PerfilUsuario(usuario_id=self.users[i], ambiente='individual', tempo=tempo,
+                                     recursos='nenhum', interlocutores='sozinho'))
+        db.session.commit()
+
+    def tempo_no_perfil(self, i=0):
+        db.session.rollback()
+        return db.session.scalar(sa.select(PerfilUsuario.tempo).where(PerfilUsuario.usuario_id == self.users[i]))
+
+    def historico_perfil(self, i=0):
+        db.session.rollback()
+        return [(h.tempo, h.origem) for h in db.session.scalars(sa.select(HistoricoPerfil).where(
+            HistoricoPerfil.usuario_id == self.users[i]).order_by(HistoricoPerfil.id))]
+
+    def recomendar(self, dados=None, i=0):
+        r = self.chamar('POST', 'competencias/3/recomendacoes', dados or {}, i)
+        self.assertEqual(r.status_code, 200, r.json)
+        return r.json
+
     def test_carga_idempotente(self):
         self.assertEqual(servico.carregar_tarefas(), 0)
         self.assertEqual(db.session.scalar(sa.select(sa.func.count(Atividade.codigo))), 60)
@@ -138,6 +158,55 @@ class RecomendacoesTest(unittest.TestCase):
         self.assertEqual(novo['tarefas'][0]['id'], s['tarefas'][0]['id'])
         self.assertEqual([l.avaliacao_id for l in self.linhas() if l.status == 'gerada'], [av, av])
         self.assertEqual(sum(l.status == 'cancelada' for l in self.linhas()), 2)
+
+    def test_tempo_vem_do_perfil(self):
+        self.perfil('ate_15_min')
+        self.perfil('mais_45_min', 1)
+        self.assertEqual(self.recomendar()['tempo'], 1)
+        self.assertEqual({l.tempo_usado for l in self.linhas()}, {1})
+        self.assertEqual(self.recomendar(i=1)['tempo'], 3)
+        self.assertEqual({l.tempo_usado for l in self.linhas(1)}, {3})
+        # o perfil mudou por outro caminho (ex.: edição do perfil): as tarefas abertas se ajustam
+        db.session.execute(sa.update(PerfilUsuario).where(PerfilUsuario.usuario_id == self.users[0])
+                           .values(tempo='15_a_45_min'))
+        db.session.commit()
+        self.assertEqual(self.recomendar()['tempo'], 2)
+        self.assertEqual({t['tempo'] for t in self.sub()['tarefas']}, {2})
+        self.assertEqual(self.historico_perfil(), [('ate_15_min', 'onboarding')])
+
+    def test_escolher_tempo_grava_no_perfil_e_vale_em_outro_aparelho(self):
+        self.perfil('15_a_45_min')
+        s = self.sub()
+        self.assertEqual({t['tempo'] for t in s['tarefas']}, {2})
+        self.assertEqual(self.decidir(s['tarefas'][0], status='concluida').status_code, 200)
+        r = self.recomendar({'tempo': 3})
+        self.assertEqual(r['tempo'], 3)
+        self.assertEqual(self.tempo_no_perfil(), 'mais_45_min')
+        self.assertEqual(self.historico_perfil(), [('15_a_45_min', 'onboarding')])
+        novo = next(h for h in r['habilidades'] if h['habilidade_id'] == 13)
+        self.assertEqual(novo['tarefas'][0]['status'], 'concluida')
+        self.assertEqual({t['tempo'] for t in novo['tarefas'][1:]}, {3})
+        # outro aparelho não manda tempo: recebe as mesmas tarefas e nada é cancelado
+        canceladas = sum(l.status == 'cancelada' for l in self.linhas())
+        self.assertEqual(self.sub(), novo)
+        self.assertEqual(sum(l.status == 'cancelada' for l in self.linhas()), canceladas)
+        # repetir a mesma faixa não gera histórico; a decisão também pode trazer a faixa
+        self.recomendar({'tempo': 3})
+        self.assertEqual(len(self.historico_perfil()), 1)
+        self.assertEqual(self.decidir(novo['tarefas'][1], status='pulada', tempo=1).status_code, 200)
+        self.assertEqual(self.tempo_no_perfil(), 'ate_15_min')
+        self.assertEqual(self.historico_perfil(),
+                         [('15_a_45_min', 'onboarding'), ('mais_45_min', 'recomendacao')])
+
+    def test_sem_perfil_ou_valor_desconhecido_usa_faixa_2(self):
+        self.assertEqual(self.recomendar()['tempo'], 2)
+        # sem perfil, a faixa do corpo vale só para esta chamada
+        self.assertEqual(self.recomendar({'tempo': 1})['tempo'], 1)
+        self.assertIsNone(self.tempo_no_perfil())
+        self.assertEqual(self.recomendar()['tempo'], 2)
+        self.perfil('qualquer', 1)
+        self.assertEqual(self.recomendar(i=1)['tempo'], 2)
+        self.assertEqual(self.tempo_no_perfil(1), 'qualquer')
 
     def test_mudar_tempo_preserva_concluida(self):
         s = self.sub({'tempo': 2})
