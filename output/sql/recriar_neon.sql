@@ -1,6 +1,7 @@
 -- RECRIAÇÃO DO BANCO DA APLICAÇÃO NO NEON
 -- Apaga dados e objetos de public e capacitacao, inclusive todas as contas.
--- Outros schemas não são removidos. Não remove branches, bancos ou roles.
+-- Apaga também os eventos em engajamento.evento_usuario.
+-- Os demais objetos de engajamento são preservados.
 -- Execute o arquivo inteiro no SQL Editor, sem dividir em partes.
 -- Os DROPs e a instalação fazem parte da mesma transação.
 -- Gerado a partir de db/init.sql; não inclui os dados criados localmente.
@@ -13,6 +14,7 @@
 BEGIN;
 -- RESET DESTRUTIVO: remove todos os objetos dos schemas da aplicação.
 -- Confirme a branch e o banco selecionados no Neon antes de executar.
+DROP TABLE IF EXISTS engajamento.evento_usuario;
 DROP SCHEMA IF EXISTS capacitacao CASCADE;
 DROP SCHEMA IF EXISTS public CASCADE;
 CREATE SCHEMA public;
@@ -570,5 +572,74 @@ FOR EACH ROW EXECUTE FUNCTION capacitacao.validar_publicacao_trilha();
 CREATE OR REPLACE TRIGGER trg_edicao_trilha_atividade
 BEFORE INSERT OR UPDATE OR DELETE ON trilha_atividade
 FOR EACH ROW EXECUTE FUNCTION capacitacao.validar_edicao_trilha_atividade();
+
+-- Tarefas recomendadas: cada tarefa dada a uma pessoa fica em recomendacao.
+-- Só acrescenta colunas e afrouxa restrições; pode ser executada novamente.
+ALTER TABLE capacitacao.atividade ADD COLUMN IF NOT EXISTS codigo VARCHAR(30);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_atividade_codigo ON capacitacao.atividade (codigo);
+
+-- Sem nivelamento a pessoa começa no nível 1, então não há avaliação de origem.
+ALTER TABLE capacitacao.recomendacao ALTER COLUMN avaliacao_id DROP NOT NULL;
+ALTER TABLE capacitacao.recomendacao
+    ADD COLUMN IF NOT EXISTS habilidade_id INT,
+    ADD COLUMN IF NOT EXISTS rodada INT,
+    ADD COLUMN IF NOT EXISTS ordem INT,
+    ADD COLUMN IF NOT EXISTS nivel_usado INT,
+    ADD COLUMN IF NOT EXISTS tempo_usado INT,
+    ADD COLUMN IF NOT EXISTS nota NUMERIC(5,4);
+ALTER TABLE capacitacao.recomendacao DROP CONSTRAINT IF EXISTS recomendacao_status_check;
+ALTER TABLE capacitacao.recomendacao ADD CONSTRAINT recomendacao_status_check
+    CHECK (status IN ('gerada','aceita','recusada','em_andamento','concluida','cancelada','pulada'));
+ALTER TABLE capacitacao.recomendacao DROP CONSTRAINT IF EXISTS fk_recomendacao_habilidade;
+ALTER TABLE capacitacao.recomendacao ADD CONSTRAINT fk_recomendacao_habilidade
+    FOREIGN KEY (habilidade_id, competencia_id) REFERENCES capacitacao.habilidade(id, competencia_id);
+ALTER TABLE capacitacao.recomendacao DROP CONSTRAINT IF EXISTS chk_recomendacao_vaga;
+ALTER TABLE capacitacao.recomendacao ADD CONSTRAINT chk_recomendacao_vaga CHECK (
+    num_nulls(habilidade_id, rodada, ordem, nivel_usado, tempo_usado, nota) IN (0, 6)
+    AND (rodada IS NULL OR usuario_trilha_id IS NULL));
+
+-- Uma mesma tarefa pode voltar em outra rodada; a regra antiga vale para as demais.
+DROP INDEX IF EXISTS capacitacao.uq_recomendacao_avulsa;
+CREATE UNIQUE INDEX uq_recomendacao_avulsa
+    ON capacitacao.recomendacao (usuario_id, atividade_id, avaliacao_id)
+    WHERE usuario_trilha_id IS NULL AND rodada IS NULL;
+-- Cada vaga tem no máximo uma tarefa valendo.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_recomendacao_vaga
+    ON capacitacao.recomendacao (usuario_id, habilidade_id, rodada, ordem)
+    WHERE rodada IS NOT NULL AND status NOT IN ('recusada', 'cancelada');
+
+CREATE SCHEMA IF NOT EXISTS engajamento;
+
+CREATE TABLE IF NOT EXISTS engajamento.evento_usuario (
+    usuario_id INTEGER NOT NULL REFERENCES capacitacao.usuario(id) ON DELETE CASCADE,
+    evento_id UUID NOT NULL,
+    nome_evento TEXT NOT NULL CHECK (btrim(nome_evento) <> ''),
+    competencia_id INTEGER REFERENCES capacitacao.competencia(id),
+    nivel_origem SMALLINT CHECK (nivel_origem BETWEEN 1 AND 4),
+    ocorrido_em TIMESTAMPTZ NOT NULL,
+    recebido_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+    dados JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(dados) = 'object'),
+    PRIMARY KEY (usuario_id, evento_id),
+    CHECK (nivel_origem IS NULL OR competencia_id IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS evento_usuario_historico_idx
+    ON engajamento.evento_usuario (usuario_id, ocorrido_em DESC);
+
+CREATE TABLE IF NOT EXISTS capacitacao.atividade_embedding (
+    codigo_origem TEXT NOT NULL CHECK (btrim(codigo_origem) <> ''),
+    versao_fonte TEXT NOT NULL CHECK (btrim(versao_fonte) <> ''),
+    atividade_id INT REFERENCES capacitacao.atividade(id) ON DELETE SET NULL,
+    resumo_tarefa TEXT NOT NULL CHECK (btrim(resumo_tarefa) <> ''),
+    embeddings DOUBLE PRECISION[] NOT NULL,
+    PRIMARY KEY (codigo_origem, versao_fonte),
+    CONSTRAINT chk_atividade_embedding_dimensao CHECK (
+        array_ndims(embeddings) = 1 AND cardinality(embeddings) = 768
+        AND array_position(embeddings, NULL) IS NULL
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_atividade_embedding_atividade
+    ON capacitacao.atividade_embedding (atividade_id);
 
 COMMIT;

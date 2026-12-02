@@ -1,0 +1,67 @@
+tags:
+- Recomendações
+summary: Concluir, recusar ou pular uma tarefa
+description: Recusar exige motivo e põe outra tarefa na vaga. O motivo "tempo" traz uma faixa mais curta e "dificil" um nível abaixo. Concluir exige todas as respostas e a utilidade, gravadas junto com a conclusão; repetir não grava de novo. Não retorna pontuações.
+consumes:
+- application/json
+produces:
+- application/json
+security:
+- BearerAuth: []
+parameters:
+- in: path
+  name: recomendacao_id
+  required: true
+  type: integer
+  minimum: 1
+- in: body
+  name: body
+  required: true
+  schema:
+    type: object
+    properties:
+      status:
+        type: string
+        enum: [concluida, recusada, pulada]
+      motivo:
+        type: string
+      respostas:
+        type: array
+        description: Obrigatório ao concluir. Uma por questão; os números são as ordens.
+        items:
+          type: object
+          properties:
+            questao:
+              type: integer
+            alternativa:
+              type: integer
+      utilidade:
+        type: integer
+        minimum: 1
+        maximum: 5
+        description: Obrigatório ao concluir.
+      duracao_seg:
+        type: integer
+        minimum: 0
+      tempo:
+        type: integer
+        enum: [1, 2, 3]
+        description: >-
+          Faixa de tempo (1 = até 15 min, 2 = 15 a 45 min, 3 = mais de 45 min). Omitido, vale o
+          tempo do perfil (perfil_usuario.tempo). Enviado, a faixa é gravada no perfil e as
+          tarefas ainda não feitas se ajustam a ela.
+responses:
+  200:
+    description: Tarefas atualizadas da habilidade.
+  400:
+    description: Dados inválidos.
+  401:
+    description: Token ausente/expirado ou conta inexistente/inativa.
+  403:
+    description: Papel sem permissão.
+  404:
+    description: Registro inexistente, de outra pessoa ou de competência não selecionada.
+  409:
+    description: Estado atual não permite a ação, ou conflito de integridade.
+  422:
+    description: Token inválido ou diferente de acesso.

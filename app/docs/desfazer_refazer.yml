@@ -1,0 +1,44 @@
+tags:
+- Recomendações
+summary: Desfazer o refazer
+description: Cancela a nova rodada, se nenhuma tarefa dela foi decidida, e volta à anterior.
+consumes:
+- application/json
+produces:
+- application/json
+security:
+- BearerAuth: []
+parameters:
+- in: path
+  name: habilidade_id
+  required: true
+  type: integer
+  minimum: 1
+- in: body
+  name: body
+  required: false
+  schema:
+    type: object
+    properties:
+      tempo:
+        type: integer
+        enum: [1, 2, 3]
+        description: >-
+          Faixa de tempo (1 = até 15 min, 2 = 15 a 45 min, 3 = mais de 45 min). Omitido, vale o
+          tempo do perfil (perfil_usuario.tempo). Enviado, a faixa é gravada no perfil e as
+          tarefas ainda não feitas se ajustam a ela.
+responses:
+  200:
+    description: Tarefas da rodada anterior.
+  400:
+    description: Dados inválidos.
+  401:
+    description: Token ausente/expirado ou conta inexistente/inativa.
+  403:
+    description: Papel sem permissão.
+  404:
+    description: Registro inexistente, de outra pessoa ou de competência não selecionada.
+  409:
+    description: Estado atual não permite a ação, ou conflito de integridade.
+  422:
+    description: Token inválido ou diferente de acesso.
