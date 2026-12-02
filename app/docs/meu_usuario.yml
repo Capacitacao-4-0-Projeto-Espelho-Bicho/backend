@@ -1,0 +1,54 @@
+tags:
+- Usuários
+summary: Dados da conta logada
+description: Devolve nome, e-mail, papel e o perfil de prática escolhido no cadastro. O tempo vem
+  como foi gravado (ate_15_min, 15_a_45_min ou mais_45_min) e também como faixa do recomendador
+  (faixa_tempo 1, 2 ou 3). O perfil muda quando a pessoa troca o tempo na sub-trilha
+  (rotas de recomendação). Nunca devolve a senha.
+produces:
+- application/json
+security:
+- BearerAuth: []
+responses:
+  200:
+    description: Conta e perfil. perfil é null se a conta não tem perfil de prática.
+    schema:
+      type: object
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        nome:
+          type: string
+        email:
+          type: string
+        papel:
+          type: string
+          enum:
+          - usuario
+          - gestor
+          - admin
+        perfil:
+          type: object
+          x-nullable: true
+          properties:
+            ambiente:
+              type: string
+            tempo:
+              type: string
+              example: ate_15_min
+            faixa_tempo:
+              type: integer
+              enum: [1, 2, 3]
+              x-nullable: true
+            recursos:
+              type: string
+            interlocutores:
+              type: string
+            atualizado_em:
+              type: string
+              format: date-time
+  401:
+    description: Token ausente/expirado ou usuário inexistente/inativo.
+  422:
+    description: Token inválido ou diferente de acesso.
