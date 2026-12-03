@@ -15,6 +15,7 @@ a pessoa trocou a faixa na sub-trilha: o perfil é atualizado e o trigger guarda
 historico_perfil. Assim a mesma conta recebe as mesmas tarefas em qualquer aparelho.
 """
 import json
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache, wraps
@@ -149,8 +150,31 @@ def rodada_atual(linhas):
     return max((r.rodada for r in linhas if r.status != 'cancelada'), default=0)
 
 
-def preencher(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=False):
-    """Garante as vagas da rodada atual e devolve a sub-trilha. Quem chama faz o commit."""
+@dataclass
+class Plano:
+    """O que `preencher` faria numa sub-trilha. `planejar` monta sem gravar nada."""
+    habilidade: Habilidade
+    progresso: 'ProgressoUsuario | None'
+    nivel: int
+    tempo: int
+    rodada: int
+    linhas: list
+    vagas: dict  # ordem -> Recomendacao que fica (sem as vencidas)
+    ajustes: dict  # ordem -> (nível, tempo, motivos das recusas): a situação que a vaga deve ter
+    vencidas: list = field(default_factory=list)  # tarefas abertas de outro nível ou tempo
+    novas: dict = field(default_factory=dict)  # ordem -> id da atividade que entraria
+
+    @property
+    def desatualizado(self):
+        return bool(self.vencidas or self.novas)
+
+
+def planejar(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=False):
+    """Lê o histórico e escolhe as tarefas que faltam na rodada atual, sem gravar nada.
+
+    `nivel_usado` e `tempo_usado` são a situação usada para escolher a tarefa da vaga (nível e
+    faixa de tempo da pessoa, um a menos por recusa "dificil" ou "tempo" naquela vaga). Uma tarefa
+    aberta cuja situação não é mais a atual vence e dá lugar a outra."""
     progresso = db.session.get(ProgressoUsuario, (usuario_id, habilidade.competencia_id))
     nivel = nivel_forcado or (progresso.nivel_atual if progresso else 1)
     linhas = historico(usuario_id, habilidade.id)
@@ -163,24 +187,22 @@ def preencher(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=Fal
     vistas = {r.atividade_id for r in linhas
               if r.rodada != rodada and r.status in ('concluida', 'pulada', 'recusada')}
     recusadas = [r for r in da_rodada if r.status == 'recusada']
-    vagas = {r.ordem: r for r in da_rodada if r.status not in ('recusada', 'cancelada')}
+    plano = Plano(habilidade, progresso, nivel, tempo, rodada, linhas,
+                  {r.ordem: r for r in da_rodada if r.status not in ('recusada', 'cancelada')}, {})
 
-    ajustes = {}
     for ordem in range(1, QUANTIDADE + 1):
         motivos = [r.motivo_recusa for r in recusadas if r.ordem == ordem]
-        ajustes[ordem] = (limitar(nivel - motivos.count('dificil'), 4),
-                          limitar(tempo - motivos.count('tempo'), 3), motivos)
-        aberta = vagas.get(ordem)
-        if aberta and aberta.status == 'gerada' and (aberta.nivel_usado, aberta.tempo_usado) != ajustes[ordem][:2]:
-            aberta.status, aberta.data_decisao = 'cancelada', agora()
-            del vagas[ordem]
-    db.session.flush()  # libera as vagas antes de gravar as novas
+        plano.ajustes[ordem] = (limitar(nivel - motivos.count('dificil'), 4),
+                                limitar(tempo - motivos.count('tempo'), 3), motivos)
+        aberta = plano.vagas.get(ordem)
+        if aberta and aberta.status == 'gerada' and (aberta.nivel_usado, aberta.tempo_usado) != plano.ajustes[ordem][:2]:
+            plano.vencidas.append(plano.vagas.pop(ordem))
 
+    excluidas = {r.atividade_id for r in (*plano.vagas.values(), *recusadas)}
     for ordem in range(1, QUANTIDADE + 1):
-        if ordem in vagas:
+        if ordem in plano.vagas:
             continue
-        n, t, _ = ajustes[ordem]
-        excluidas = {r.atividade_id for r in (*vagas.values(), *recusadas)}
+        n, t, _ = plano.ajustes[ordem]
         candidata = db.session.scalar(
             db.select(Atividade.id)
             .where(
@@ -196,16 +218,15 @@ def preencher(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=Fal
                 Atividade.duracao_min, Atividade.id,
             ).limit(1)
         )
-        if candidata is None:
-            continue
-        nova = Recomendacao(
-            usuario_id=usuario_id, atividade_id=candidata, competencia_id=habilidade.competencia_id,
-            avaliacao_id=progresso.avaliacao_id if progresso else None, regra_usada=REGRA_SELECAO, status='gerada',
-            habilidade_id=habilidade.id, rodada=rodada, ordem=ordem, nivel_usado=n, tempo_usado=t, nota=Decimal('0'),
-        )
-        db.session.add(nova)
-        vagas[ordem] = nova
-    db.session.flush()
+        if candidata is not None:
+            plano.novas[ordem] = candidata
+            excluidas.add(candidata)
+    return plano
+
+
+def montar(plano):
+    """A sub-trilha com as tarefas que estão nas vagas do plano."""
+    habilidade, vagas = plano.habilidade, plano.vagas
     atividades = {
         atividade.id: atividade for atividade in db.session.scalars(
             db.select(Atividade)
@@ -215,12 +236,35 @@ def preencher(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=Fal
     } if vagas else {}
     return {
         'habilidade_id': habilidade.id, 'habilidade_nome': habilidade.nome,
-        'nivel': nivel, 'tempo': tempo, 'rodada': rodada if vagas or linhas else 0,
+        'nivel': plano.nivel, 'tempo': plano.tempo, 'rodada': plano.rodada if vagas or plano.linhas else 0,
         'tarefas': [
-            serializar(vagas[o], atividades[vagas[o].atividade_id], habilidade, ajustes[o][2], nivel, tempo)
+            serializar(vagas[o], atividades[vagas[o].atividade_id], habilidade, plano.ajustes[o][2],
+                       plano.nivel, plano.tempo)
             for o in sorted(vagas)
         ],
     }
+
+
+def preencher(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=False):
+    """Garante as vagas da rodada atual e devolve a sub-trilha. Quem chama faz o commit."""
+    plano = planejar(usuario_id, habilidade, tempo, nivel_forcado, nova_rodada)
+    for r in plano.vencidas:
+        r.status, r.data_decisao = 'cancelada', agora()
+    db.session.flush()  # libera as vagas antes de gravar as novas
+
+    progresso = plano.progresso
+    for ordem, atividade_id in plano.novas.items():
+        n, t, _ = plano.ajustes[ordem]
+        nova = Recomendacao(
+            usuario_id=usuario_id, atividade_id=atividade_id, competencia_id=habilidade.competencia_id,
+            avaliacao_id=progresso.avaliacao_id if progresso else None, regra_usada=REGRA_SELECAO, status='gerada',
+            habilidade_id=habilidade.id, rodada=plano.rodada, ordem=ordem, nivel_usado=n, tempo_usado=t,
+            nota=Decimal('0'),
+        )
+        db.session.add(nova)
+        plano.vagas[ordem] = nova
+    db.session.flush()
+    return montar(plano)
 
 
 def serializar(rec, atividade, habilidade, motivos, nivel, tempo):
@@ -289,6 +333,24 @@ def selecionar_tarefas(usuario_id, competencia_id, nivel_usuario=None, *, tempo=
         Habilidade.competencia_id == competencia_id).order_by(Habilidade.ordem)).all()
     subs = [preencher(usuario_id, h, *situacao) for h in habilidades]
     return {'competencia_id': competencia_id, 'tempo': situacao[0], 'habilidades': subs}
+
+
+def consultar_tarefas(usuario_id, competencia_id, nivel_usuario=None):
+    """As tarefas já gravadas da rodada atual de cada sub-trilha, sem gravar nada.
+
+    `desatualizada` diz se `selecionar_tarefas` mudaria algo agora: sub-trilha sem tarefas, vaga
+    vazia que tem candidata ou tarefa aberta de outro nível ou tempo (o nivelamento ou o perfil
+    mudou). Nesse caso as tarefas vencidas não vêm na resposta e o cliente deve chamar o POST."""
+    if nivel_usuario is not None and inteiro(nivel_usuario, 'nivel_usuario') > 4:
+        raise DadosInvalidos('nivel_usuario deve ser de 1 a 4.')
+    exigir_competencia(usuario_id, competencia_id)
+    tempo, nivel = resolver_tempo(usuario_id, (None, nivel_usuario))  # sem tempo no corpo, só lê o perfil
+    habilidades = db.session.scalars(db.select(Habilidade).where(
+        Habilidade.competencia_id == competencia_id).order_by(Habilidade.ordem)).all()
+    planos = [planejar(usuario_id, h, tempo, nivel) for h in habilidades]
+    return {'competencia_id': competencia_id, 'tempo': tempo,
+            'desatualizada': any(p.desatualizado for p in planos),
+            'habilidades': [montar(p) for p in planos]}
 
 
 def obter_habilidade(usuario_id, habilidade_id):

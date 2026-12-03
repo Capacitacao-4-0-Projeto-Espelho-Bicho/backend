@@ -19,7 +19,8 @@ As seções seguintes são o estudo original; onde divergirem, vale esta.
 - **Sem scikit-learn em produção:** `exportar.py` pontua os 72 casos e a API só consulta o ranking. Rode-o de novo se o modelo ou o CSV mudar.
 - **Registro:** cada tarefa dada é uma linha de `recomendacao` (tarefa, nível e tempo usados, nota, regra, rodada, vaga, status,
   motivo). Linhas não são apagadas. Sem nivelamento, nível 1 e `avaliacao_id` nulo.
-- **Rotas** (Swagger em `/dev`): `POST /api/usuarios/me/competencias/{id}/recomendacoes`,
+- **Rotas** (Swagger em `/dev`): `GET /api/usuarios/me/competencias/{id}/recomendacoes` (só lê; ver "Leitura sem gravar"),
+  `POST /api/usuarios/me/competencias/{id}/recomendacoes`,
   `PATCH /api/usuarios/me/recomendacoes/{id}`, `POST /api/usuarios/me/habilidades/{id}/recomendacoes/refazer` e `.../desfazer`.
 - **Instalar:** aplicar `db/migrations/006_tarefas_recomendadas.sql`, depois `flask --app run carregar-tarefas`
   (cria as 60 atividades; repetir não duplica). Sem a carga a rota devolve lista vazia e o front usa as tarefas-modelo.
@@ -32,6 +33,14 @@ As seções seguintes são o estudo original; onde divergirem, vale esta.
   (`origem_atualizacao = 'recomendacao'`, o valor anterior vai para `historico_perfil`) e as tarefas ainda não feitas se ajustam.
   Sem perfil, vale a faixa 2 e nada é gravado. Assim a mesma conta vê as mesmas tarefas em qualquer aparelho.
 - **Ainda não gravado:** a confirmação da medalha.
+- **Leitura sem gravar (03/12/2026):** o `GET` da mesma rota devolve as tarefas gravadas da rodada atual no formato do POST, mais
+  `desatualizada`. `planejar()` faz a parte de leitura de `preencher()` (mesma escolha e mesma regra de vencimento) e o POST só
+  acrescenta a gravação, então os dois não divergem. `desatualizada` é true se o POST mudaria algo: nada gravado (primeiro acesso),
+  vaga vazia que tem candidata, ou tarefa `gerada` com `nivel_usado`/`tempo_usado` diferentes do esperado para a vaga. Esses dois
+  campos são a situação **usada na escolha** (nível e faixa de tempo da pessoa, menos 1 por recusa "dificil"/"tempo" na vaga), não
+  o tempo que a pessoa levou (esse vai em `execucao`, pela `duracao_seg` da conclusão). O GET não trava a pessoa, não aceita `tempo`
+  e não altera o perfil; `?nivel=` só vale com `FLASK_DEBUG`. O front lê pelo GET ao abrir a Home e chama o POST só se
+  `desatualizada`.
 
 ## Em uma frase
 

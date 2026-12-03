@@ -19,7 +19,7 @@ parameters:
           format: uuid
         nome_evento:
           type: string
-          enum: [competencias_salvas, nivelamento_iniciado, nivelamento_concluido, trilha_aberta, trilha_tempo_foco, tempo_disponivel_selecionado, oferta_visualizada, etapa_iniciada, etapa_adiada, etapa_recusada, incentivo_exibido, incentivo_aceito, incentivo_dispensado]
+          enum: [competencias_salvas, nivelamento_iniciado, nivelamento_concluido, trilha_aberta, trilha_tempo_foco, tempo_disponivel_selecionado, oferta_visualizada, etapa_iniciada, etapa_adiada, etapa_recusada, incentivo_exibido, incentivo_aceito, incentivo_dispensado, etapa_concluida, etapa_pulada, subtrilha_concluida, subtrilha_reiniciada, reinicio_desfeito]
         ocorrido_em:
           type: string
           format: date-time

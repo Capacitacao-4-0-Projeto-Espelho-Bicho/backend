@@ -10,14 +10,26 @@ from app.services.autorizacao import exigir_papeis
 recomendacoes_bp = Blueprint('recomendacoes', __name__)
 
 
+def ler_dados():
+    """Corpo JSON nas rotas que gravam; no GET, só o `nivel` de teste da query string
+    (aceito apenas com DEBUG, como no corpo)."""
+    if request.method == 'GET':
+        nivel = request.args.get('nivel')
+        if nivel is None or not current_app.config['DEBUG']:
+            return {}
+        try:
+            return {'nivel': int(nivel)}
+        except ValueError:
+            raise servico.DadosInvalidos('nivel deve ser de 1 a 4.') from None
+    return request.get_json(silent=True) if request.get_data() else {}
+
+
 def rota(func):
     @wraps(func)
     @exigir_papeis('usuario', 'gestor', 'admin')
     def wrapper(**kwargs):
-        dados = request.get_json(silent=True)
-        if not request.get_data():
-            dados = {}
         try:
+            dados = ler_dados()
             situacao = servico.ler_situacao(dados, permitir_nivel=current_app.config['DEBUG'])
             return jsonify(func(g.usuario_atual.id, dados, situacao, **kwargs)), 200
         except servico.DadosInvalidos as exc:
@@ -29,6 +41,14 @@ def rota(func):
         except IntegrityError:
             return jsonify(error='Conflito ao salvar. Nenhuma alteração foi aplicada.'), 409
     return wrapper
+
+
+@recomendacoes_bp.get('/usuarios/me/competencias/<int:competencia_id>/recomendacoes')
+@rota
+@swag_from('../docs/consultar_recomendacoes.yml')
+def consultar(usuario_id, dados, situacao, competencia_id):
+    _, nivel = situacao
+    return servico.consultar_tarefas(usuario_id, competencia_id, nivel)
 
 
 @recomendacoes_bp.post('/usuarios/me/competencias/<int:competencia_id>/recomendacoes')

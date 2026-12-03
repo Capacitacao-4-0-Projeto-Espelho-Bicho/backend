@@ -53,8 +53,58 @@ EVENTOS_TRILHA = {
     'incentivo_aceito': DADOS_INCENTIVO,
     'incentivo_dispensado': DADOS_INCENTIVO,
 }
+EVENTOS_PROGRESSO = {
+    'etapa_concluida': DADOS_ETAPA,
+    'etapa_pulada': DADOS_ETAPA,
+    'subtrilha_concluida': {'subtrilha_ref': referencia},
+    'subtrilha_reiniciada': {'subtrilha_ref': referencia},
+    'reinicio_desfeito': {'subtrilha_ref': referencia, 'reinicio_id': referencia},
+}
+EVENTOS_TRILHA.update(EVENTOS_PROGRESSO)
 EVENTOS_NIVELAMENTO = ('nivelamento_iniciado', 'nivelamento_concluido')
 CAMPOS_EVENTO = {'evento_id', 'nome_evento', 'ocorrido_em', 'competencia_id', 'nivel_origem', 'dados'}
+
+
+def exigir_escolha(usuario_id, competencia_id):
+    escolha = db.session.get(UsuarioCompetencia, (usuario_id, competencia_id))
+    if escolha is None or not escolha.ativa:
+        raise CompetenciaNaoDisponivel('Competência não selecionada pela conta.')
+
+
+def consultar_progresso(usuario_id, competencia_id, nivel_origem):
+    if not inteiro_entre(1, 4)(nivel_origem) or not inteiro_entre(1, 2147483647)(competencia_id):
+        raise DadosEventoInvalidos('Competência ou nível de origem inválido.')
+    exigir_escolha(usuario_id, competencia_id)
+    eventos = db.session.scalars(db.select(EventoUsuario).where(
+        EventoUsuario.usuario_id == usuario_id,
+        EventoUsuario.competencia_id == competencia_id,
+        EventoUsuario.nivel_origem == nivel_origem,
+        EventoUsuario.nome_evento.in_(EVENTOS_PROGRESSO),
+    ).order_by(EventoUsuario.recebido_em, EventoUsuario.evento_id)).all()
+    estados = {}
+    reinicios = {}
+    for evento in eventos:
+        ref = evento.dados['subtrilha_ref']
+        nome = evento.nome_evento
+        etapas, fechada = estados.get(ref, (set(), False))
+        if nome in ('etapa_concluida', 'etapa_pulada'):
+            etapas.add(evento.dados['etapa_indice'])
+        elif nome == 'subtrilha_concluida':
+            fechada = True
+        elif nome == 'subtrilha_reiniciada':
+            reinicios[ref] = (str(evento.evento_id), etapas, fechada)
+            etapas, fechada = set(), False
+        elif nome == 'reinicio_desfeito':
+            anterior = reinicios.get(ref)
+            if anterior and anterior[0] == evento.dados['reinicio_id'] and not etapas and not fechada:
+                _, etapas, fechada = reinicios.pop(ref)
+        estados[ref] = etapas, fechada
+
+    subtrilhas = {}
+    for ref, (etapas, fechada) in estados.items():
+        quantidade = next((i for i in range(len(etapas) + 1) if i not in etapas), 0)
+        subtrilhas[ref] = {'etapas_processadas': quantidade, 'fechada': fechada}
+    return {'subtrilhas': subtrilhas}
 
 
 def registrar_evento(usuario_id, payload):
@@ -108,9 +158,7 @@ def registrar_evento(usuario_id, payload):
         return
 
     if competencia_id is not None:
-        escolha = db.session.get(UsuarioCompetencia, (usuario_id, competencia_id))
-        if escolha is None or not escolha.ativa:
-            raise CompetenciaNaoDisponivel('Competência não selecionada pela conta.')
+        exigir_escolha(usuario_id, competencia_id)
 
     if 'recomendacao_id' in campos:
         recomendacao = db.session.scalar(db.select(Recomendacao.id).where(
