@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy.dialects.postgresql import insert
 
 from app.extensions import db
-from app.models import EventoUsuario, UsuarioCompetencia
+from app.models import EventoUsuario, Recomendacao, UsuarioCompetencia
 
 
 class DadosEventoInvalidos(ValueError):
@@ -31,6 +31,7 @@ DADOS_ETAPA = {
     'etapa_ref': referencia,
     'etapa_indice': inteiro_entre(0, 2147483647),
 }
+VALIDAR_RECOMENDACAO_ID = inteiro_entre(1, 2147483647)
 DADOS_INCENTIVO = {
     'subtrilha_ref': referencia,
     'etapa_ref': referencia,
@@ -41,6 +42,7 @@ EVENTOS_TRILHA = {
     'trilha_aberta': {},
     'trilha_tempo_foco': {'duracao_ms': inteiro_entre(1000, 9007199254740991)},
     'tempo_disponivel_selecionado': {'faixa': inteiro_entre(1, 3), 'subtrilha_ref': referencia},
+    'oferta_visualizada': {'recomendacao_id': VALIDAR_RECOMENDACAO_ID},
     'etapa_iniciada': DADOS_ETAPA,
     'etapa_adiada': DADOS_ETAPA,
     'etapa_recusada': {
@@ -94,6 +96,8 @@ def registrar_evento(usuario_id, payload):
 
     dados = payload.get('dados', {})
     campos = EVENTOS_TRILHA.get(nome, {})
+    if nome == 'etapa_iniciada' and isinstance(dados, dict) and 'recomendacao_id' in dados:
+        campos = {**campos, 'recomendacao_id': VALIDAR_RECOMENDACAO_ID}
     if not isinstance(dados, dict) or dados.keys() != campos.keys() or any(
         not validar(dados[chave]) for chave, validar in campos.items()
     ):
@@ -107,6 +111,15 @@ def registrar_evento(usuario_id, payload):
         escolha = db.session.get(UsuarioCompetencia, (usuario_id, competencia_id))
         if escolha is None or not escolha.ativa:
             raise CompetenciaNaoDisponivel('Competência não selecionada pela conta.')
+
+    if 'recomendacao_id' in campos:
+        recomendacao = db.session.scalar(db.select(Recomendacao.id).where(
+            Recomendacao.id == dados['recomendacao_id'],
+            Recomendacao.usuario_id == usuario_id,
+            Recomendacao.competencia_id == competencia_id,
+        ))
+        if recomendacao is None:
+            raise CompetenciaNaoDisponivel('Recomendação não encontrada para esta conta e competência.')
 
     comando = insert(EventoUsuario).values(
         usuario_id=usuario_id, evento_id=evento_id, nome_evento=nome,

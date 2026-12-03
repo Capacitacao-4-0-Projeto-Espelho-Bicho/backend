@@ -19,7 +19,7 @@ parameters:
           format: uuid
         nome_evento:
           type: string
-          enum: [competencias_salvas, nivelamento_iniciado, nivelamento_concluido, trilha_aberta, trilha_tempo_foco, tempo_disponivel_selecionado, etapa_iniciada, etapa_adiada, etapa_recusada, incentivo_exibido, incentivo_aceito, incentivo_dispensado]
+          enum: [competencias_salvas, nivelamento_iniciado, nivelamento_concluido, trilha_aberta, trilha_tempo_foco, tempo_disponivel_selecionado, oferta_visualizada, etapa_iniciada, etapa_adiada, etapa_recusada, incentivo_exibido, incentivo_aceito, incentivo_dispensado]
         ocorrido_em:
           type: string
           format: date-time
@@ -33,7 +33,10 @@ parameters:
           description: Obrigatório para eventos de trilha.
         dados:
           type: object
-          description: Campos específicos do evento. Omita texto livre.
+          description: >
+            oferta_visualizada exige recomendacao_id. etapa_iniciada aceita
+            recomendacao_id além dos campos de etapa. A recomendação deve
+            pertencer à conta autenticada e à competência do evento.
       example:
         evento_id: acf5df20-3529-401b-a378-76bf1bd5ee83
         nome_evento: trilha_tempo_foco
@@ -50,6 +53,6 @@ responses:
   401:
     description: Conta sem autenticação válida.
   404:
-    description: Competência não selecionada pela conta.
+    description: Competência não selecionada ou recomendação indisponível para a conta.
   409:
     description: Conflito de integridade ao registrar o evento.
