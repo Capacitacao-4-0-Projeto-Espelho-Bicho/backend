@@ -5,11 +5,23 @@ from sqlalchemy.exc import IntegrityError
 from app.extensions import db
 from app.services.autorizacao import exigir_papeis
 from app.services.engajamento_service import (
-    CompetenciaNaoDisponivel, DadosEventoInvalidos, registrar_evento,
+    CompetenciaNaoDisponivel, DadosEventoInvalidos, consultar_progresso, registrar_evento,
 )
 
 
 engajamento_bp = Blueprint('engajamento', __name__)
+
+
+@engajamento_bp.get('/engajamento/progresso/<int:competencia_id>/<int:nivel_origem>')
+@exigir_papeis('usuario', 'gestor', 'admin')
+@swag_from('../docs/consultar_progresso_engajamento.yml')
+def obter_progresso(competencia_id, nivel_origem):
+    try:
+        return jsonify(consultar_progresso(g.usuario_atual.id, competencia_id, nivel_origem))
+    except DadosEventoInvalidos as exc:
+        return jsonify(error=str(exc)), 400
+    except CompetenciaNaoDisponivel as exc:
+        return jsonify(error=str(exc)), 404
 
 
 @engajamento_bp.post('/engajamento/eventos')

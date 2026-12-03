@@ -1,0 +1,26 @@
+Consulta o progresso da conta por competência e nível.
+---
+tags:
+- Engajamento
+security:
+- BearerAuth: []
+parameters:
+- in: path
+  name: competencia_id
+  required: true
+  type: integer
+- in: path
+  name: nivel_origem
+  required: true
+  type: integer
+  minimum: 1
+  maximum: 4
+responses:
+  200:
+    description: Subtrilhas indexadas por referência, com etapas processadas e estado da medalha.
+  400:
+    description: Competência ou nível inválido.
+  401:
+    description: Token ausente ou inválido.
+  404:
+    description: Competência não selecionada pela conta.
