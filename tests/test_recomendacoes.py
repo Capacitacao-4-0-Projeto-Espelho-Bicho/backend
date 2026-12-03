@@ -302,6 +302,82 @@ class RecomendacoesTest(unittest.TestCase):
         r = self.chamar('POST', 'competencias/1/recomendacoes')
         self.assertEqual((r.status_code, r.json['habilidades']), (200, []))
 
+    # GET: lê as tarefas gravadas sem gravar nada
+
+    def consultar(self, i=0, query=''):
+        r = self.chamar('GET', 'competencias/3/recomendacoes' + query, None, i)
+        self.assertEqual(r.status_code, 200, r.json)
+        return r.json
+
+    def todas_linhas(self, i=0):
+        db.session.rollback()
+        return db.session.scalars(sa.select(Recomendacao).where(Recomendacao.usuario_id == self.users[i])).all()
+
+    def test_get_primeiro_acesso_nao_grava_e_depois_le_o_que_o_post_gravou(self):
+        r = self.consultar()
+        self.assertTrue(r['desatualizada'])
+        self.assertEqual([s['habilidade_id'] for s in r['habilidades']], [11, 12, 13, 14, 15, 16])
+        self.assertEqual({(s['rodada'], len(s['tarefas'])) for s in r['habilidades']}, {(0, 0)})
+        self.assertEqual(self.todas_linhas(), [])
+        gravado = self.recomendar()
+        lido = self.consultar()
+        self.assertFalse(lido['desatualizada'])
+        self.assertEqual((lido['tempo'], lido['habilidades']), (gravado['tempo'], gravado['habilidades']))
+        n = len(self.todas_linhas())
+        self.assertEqual(self.consultar(), lido)
+        self.assertEqual(len(self.todas_linhas()), n)
+
+    def test_get_depois_do_nivelamento_pede_o_post_sem_cancelar_nada(self):
+        s = self.sub()
+        self.assertGreaterEqual(len(s['tarefas']), 2)
+        self.decidir(s['tarefas'][0], status='concluida')
+        self.nivelar(3)
+        lido = self.consultar()
+        self.assertTrue(lido['desatualizada'])
+        sub = next(h for h in lido['habilidades'] if h['habilidade_id'] == 13)
+        # a concluída continua; as abertas do nível 1 venceram e não vêm na resposta
+        self.assertEqual([t['id'] for t in sub['tarefas']], [s['tarefas'][0]['id']])
+        self.assertEqual([l.status for l in self.linhas()].count('cancelada'), 0)
+        gravado = self.recomendar()
+        lido = self.consultar()
+        self.assertFalse(lido['desatualizada'])
+        self.assertEqual(lido['habilidades'], gravado['habilidades'])
+
+    def test_get_compara_com_nivel_e_tempo_ajustados_pelas_recusas(self):
+        # tempo_usado/nivel_usado guardam a situação da escolha, já descontadas as recusas:
+        # uma troca por "dificil" ou "tempo" não pode parecer desatualizada
+        self.perfil('mais_45_min')
+        self.nivelar(3)
+        s = self.sub()
+        self.assertEqual(s['tempo'], 3)
+        r = self.decidir(s['tarefas'][0], status='recusada', motivo='dificil').json
+        r = self.decidir(r['tarefas'][0], status='recusada', motivo='tempo').json
+        t = r['tarefas'][0]
+        self.assertEqual((t['ordem'], t['status'], t['nivel'], t['tempo']), (1, 'gerada', 2, 2))
+        lido = self.consultar()
+        self.assertFalse(lido['desatualizada'])
+        self.assertEqual(next(h for h in lido['habilidades'] if h['habilidade_id'] == 13), r)
+        self.assertEqual(self.tempo_no_perfil(), 'mais_45_min')
+        self.assertEqual(self.historico_perfil(), [])
+
+    def test_get_acesso_e_nivel_ignorado_fora_do_desenvolvimento(self):
+        self.assertEqual(self.chamar('GET', 'competencias/1/recomendacoes').status_code, 404)
+        self.assertEqual(self.client.get('/api/usuarios/me/competencias/3/recomendacoes').status_code, 401)
+        for query in ('?nivel=4', '?nivel=abc'):
+            self.assertEqual({h['nivel'] for h in self.consultar(query=query)['habilidades']}, {1})
+        db.session.get(UsuarioCompetencia, (self.users[0], 3)).ativa = False
+        db.session.commit()
+        self.assertEqual(self.chamar('GET', 'competencias/3/recomendacoes').status_code, 404)
+
+    def test_get_nivel_de_teste_em_desenvolvimento(self):
+        dev = create_app({**self.app.config, 'DEBUG': True}).test_client()
+        h = {'Authorization': 'Bearer ' + create_access_token(identity=str(self.users[0]))}
+        rota = '/api/usuarios/me/competencias/3/recomendacoes'
+        r = dev.get(rota + '?nivel=4', headers=h)
+        self.assertEqual({s['nivel'] for s in r.json['habilidades']}, {4})
+        for query in ('?nivel=abc', '?nivel=5'):
+            self.assertEqual(dev.get(rota + query, headers=h).status_code, 400, query)
+
     def contar(self):
         db.session.rollback()
         return [db.session.scalar(sa.select(sa.func.count()).select_from(m))

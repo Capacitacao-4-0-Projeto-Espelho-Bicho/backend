@@ -1,0 +1,42 @@
+tags:
+- Recomendações
+summary: Ler as tarefas já gravadas da competência, sem gravar nada
+description: >-
+  Devolve, no mesmo formato do POST, as tarefas da rodada atual de cada habilidade que já
+  estão gravadas para o usuário. Não escolhe tarefas nem altera o perfil. O tempo é o do
+  perfil (perfil_usuario.tempo). `desatualizada` é true quando o POST mudaria algo agora:
+  habilidade ainda sem tarefas (primeiro acesso), vaga vazia que tem atividade disponível ou
+  tarefa aberta escolhida para outro nível ou tempo (nivel_usado/tempo_usado diferentes da
+  situação atual, por exemplo depois do nivelamento). Nesse caso as tarefas vencidas não vêm
+  na resposta e o cliente deve chamar o POST, que grava e devolve as tarefas certas.
+produces:
+- application/json
+security:
+- BearerAuth: []
+parameters:
+- in: path
+  name: competencia_id
+  required: true
+  type: integer
+  minimum: 1
+- in: query
+  name: nivel
+  required: false
+  type: integer
+  enum: [1, 2, 3, 4]
+  description: Só em desenvolvimento (FLASK_DEBUG=true) força o nível do usuário; fora dele é ignorado.
+responses:
+  200:
+    description: >-
+      Tarefas gravadas por habilidade: { competencia_id, tempo, desatualizada,
+      habilidades: [{ habilidade_id, habilidade_nome, nivel, tempo, rodada, tarefas }] }.
+  400:
+    description: Dados inválidos.
+  401:
+    description: Token ausente/expirado ou conta inexistente/inativa.
+  403:
+    description: Papel sem permissão.
+  404:
+    description: Competência não selecionada pelo usuário.
+  422:
+    description: Token inválido ou diferente de acesso.
