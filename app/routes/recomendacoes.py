@@ -35,7 +35,8 @@ def rota(func):
 @rota
 @swag_from('../docs/recomendar_tarefas.yml')
 def recomendar(usuario_id, dados, situacao, competencia_id):
-    return servico.recomendar_competencia(usuario_id, competencia_id, situacao)
+    tempo, nivel = situacao
+    return servico.selecionar_tarefas(usuario_id, competencia_id, nivel, tempo=tempo)
 
 
 @recomendacoes_bp.patch('/usuarios/me/recomendacoes/<int:recomendacao_id>')

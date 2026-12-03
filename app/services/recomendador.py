@@ -1,8 +1,7 @@
 """Escolhe e grava as tarefas de cada sub-trilha (habilidade) para cada pessoa.
 
-O random forest (ml/tarefas_rf) é aplicado fora da API: exportar.py pontua as 60 tarefas para
-cada perfil (nível 1-4 x tempo 1-3) e grava app/data/criatividade/. Aqui só se consulta esse
-ranking, então o resultado é o do modelo sem scikit-learn em produção.
+O catálogo de atividades e suas questões vêm do banco. O ranking exportado
+continua disponível para os experimentos offline.
 
 Cada tarefa dada é uma linha de `recomendacao`; linhas nunca são apagadas. Uma sub-trilha tem
 QUANTIDADE vagas (`ordem`) por `rodada`:
@@ -18,8 +17,10 @@ historico_perfil. Assim a mesma conta recebe as mesmas tarefas em qualquer apare
 import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from functools import lru_cache
+from functools import lru_cache, wraps
 from pathlib import Path
+
+from sqlalchemy.orm import selectinload
 
 from app.extensions import db
 from app.models import (
@@ -31,6 +32,10 @@ from app.services.nivelamento_service import bloquear_usuario
 
 DADOS = Path(__file__).resolve().parent.parent / 'data' / 'criatividade'
 QUANTIDADE = 3
+REGRA_SELECAO = 'catalogo_sql_v1'
+LIMITE_MINUTOS = {1: 15, 2: 45, 3: 60}
+# Os códigos do CSV de Criatividade usam uma ordem diferente do catálogo SQL.
+HABILIDADES_CRIATIVIDADE = {13: 1, 11: 2, 12: 3, 16: 4, 14: 5, 15: 6}
 TEMPO_PADRAO = 2
 MINUTOS = {1: 10, 2: 25, 3: 45}
 TEMPO_VALOR = {1: 'ate_15_min', 2: '15_a_30_min', 3: '30_a_60_min'}
@@ -132,13 +137,6 @@ def exigir_competencia(usuario_id, competencia_id):
         raise NaoEncontrado('Competência não selecionada pelo usuário.')
 
 
-def codigos_por_atividade(habilidade_id):
-    tarefas = catalogo()[0]
-    linhas = db.session.execute(db.select(Atividade.id, Atividade.codigo).where(
-        Atividade.habilidade_id == habilidade_id, Atividade.codigo.is_not(None))).tuples()
-    return {i: c for i, c in linhas if c in tarefas}
-
-
 def historico(usuario_id, habilidade_id):
     return db.session.scalars(db.select(Recomendacao).where(
         Recomendacao.usuario_id == usuario_id, Recomendacao.habilidade_id == habilidade_id,
@@ -153,11 +151,6 @@ def rodada_atual(linhas):
 
 def preencher(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=False):
     """Garante as vagas da rodada atual e devolve a sub-trilha. Quem chama faz o commit."""
-    regra = catalogo()[2]
-    codigos = codigos_por_atividade(habilidade.id)
-    if not codigos:
-        return None
-    ids = {c: i for i, c in codigos.items()}
     progresso = db.session.get(ProgressoUsuario, (usuario_id, habilidade.competencia_id))
     nivel = nivel_forcado or (progresso.nivel_atual if progresso else 1)
     linhas = historico(usuario_id, habilidade.id)
@@ -167,7 +160,7 @@ def preencher(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=Fal
         rodada = rodada_atual(linhas)
 
     da_rodada = [r for r in linhas if r.rodada == rodada]
-    vistas = {codigos.get(r.atividade_id) for r in linhas
+    vistas = {r.atividade_id for r in linhas
               if r.rodada != rodada and r.status in ('concluida', 'pulada', 'recusada')}
     recusadas = [r for r in da_rodada if r.status == 'recusada']
     vagas = {r.ordem: r for r in da_rodada if r.status not in ('recusada', 'cancelada')}
@@ -187,58 +180,97 @@ def preencher(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=Fal
         if ordem in vagas:
             continue
         n, t, _ = ajustes[ordem]
-        base = {codigos.get(r.atividade_id) for r in [*vagas.values(), *recusadas]}
-        # prefere tarefas que a pessoa ainda não viu; sem elas, repete as de rodadas anteriores
-        lista = [(c, v) for c, v in ranquear(habilidade.id, n, t, base) if c in ids]
-        lista = [(c, v) for c, v in lista if c not in vistas] or lista
-        if not lista:
-            break
-        codigo, nota = lista[0]
+        excluidas = {r.atividade_id for r in (*vagas.values(), *recusadas)}
+        candidata = db.session.scalar(
+            db.select(Atividade.id)
+            .where(
+                Atividade.competencia_id == habilidade.competencia_id,
+                Atividade.habilidade_id == habilidade.id,
+                Atividade.dificuldade == n,
+                Atividade.id.not_in(excluidas),
+                Atividade.questoes.any(),
+            )
+            .order_by(
+                Atividade.duracao_min > LIMITE_MINUTOS[t],
+                Atividade.id.in_(vistas),
+                Atividade.duracao_min, Atividade.id,
+            ).limit(1)
+        )
+        if candidata is None:
+            continue
         nova = Recomendacao(
-            usuario_id=usuario_id, atividade_id=ids[codigo], competencia_id=habilidade.competencia_id,
-            avaliacao_id=progresso.avaliacao_id if progresso else None, regra_usada=regra, status='gerada',
-            habilidade_id=habilidade.id, rodada=rodada, ordem=ordem, nivel_usado=n, tempo_usado=t, nota=nota,
+            usuario_id=usuario_id, atividade_id=candidata, competencia_id=habilidade.competencia_id,
+            avaliacao_id=progresso.avaliacao_id if progresso else None, regra_usada=REGRA_SELECAO, status='gerada',
+            habilidade_id=habilidade.id, rodada=rodada, ordem=ordem, nivel_usado=n, tempo_usado=t, nota=Decimal('0'),
         )
         db.session.add(nova)
         vagas[ordem] = nova
     db.session.flush()
+    atividades = {
+        atividade.id: atividade for atividade in db.session.scalars(
+            db.select(Atividade)
+            .where(Atividade.id.in_({r.atividade_id for r in vagas.values()}))
+            .options(selectinload(Atividade.questoes).selectinload(AtividadeQuestao.alternativas))
+        )
+    } if vagas else {}
     return {
-        'habilidade_id': habilidade.id, 'nivel': nivel, 'tempo': tempo, 'rodada': rodada,
-        'tarefas': [serializar(vagas[o], codigos, ajustes[o][2], nivel, tempo) for o in sorted(vagas)],
+        'habilidade_id': habilidade.id, 'habilidade_nome': habilidade.nome,
+        'nivel': nivel, 'tempo': tempo, 'rodada': rodada if vagas or linhas else 0,
+        'tarefas': [
+            serializar(vagas[o], atividades[vagas[o].atividade_id], habilidade, ajustes[o][2], nivel, tempo)
+            for o in sorted(vagas)
+        ],
     }
 
 
-def serializar(rec, codigos, motivos, nivel, tempo):
-    t = catalogo()[0][codigos[rec.atividade_id]]
+def serializar(rec, atividade, habilidade, motivos, nivel, tempo):
+    prefixo = 'CRI' if habilidade.competencia_id == 3 else f'C{habilidade.competencia_id}'
+    numero_habilidade = HABILIDADES_CRIATIVIDADE.get(habilidade.id, habilidade.ordem)
+    codigo = atividade.codigo or f'{prefixo}-H{numero_habilidade}-T{atividade.id:010d}'
+    descricao = (atividade.descricao or '').splitlines()
+    tipo = next((linha.removeprefix('Tipo: ').strip() for linha in descricao if linha.startswith('Tipo: ')),
+                'Atividade')
+    texto = '\n'.join(linha for linha in descricao if not linha.startswith(
+        ('Código de origem: ', 'Tipo: ', 'Tempo disponível: ')
+    )).strip()
+    objetivo, _, instrucao = texto.partition('\n\n')
+    if not instrucao and atividade.questoes:
+        instrucao = atividade.questoes[0].instrucoes or ''
+    faixa_tarefa = next((faixa for faixa, limite in LIMITE_MINUTOS.items()
+                         if atividade.duracao_min <= limite), 3)
     partes = []
     if motivos and rec.status == 'gerada':
         partes.append('Escolhemos outra tarefa para você.')
-        if 'tempo' in motivos and t['tempo'] < tempo:
+        if 'tempo' in motivos and faixa_tarefa < tempo:
             partes.append('Esta é mais curta.')
-        if 'dificil' in motivos and t['nivel'] < nivel:
+        if 'dificil' in motivos and atividade.dificuldade < nivel:
             partes.append('Esta é um pouco mais fácil.')
     return {
         'id': rec.id, 'ordem': rec.ordem, 'status': rec.status, 'regra': rec.regra_usada,
         'nota': float(rec.nota), 'nivel': rec.nivel_usado, 'tempo': rec.tempo_usado,
         'ajustada': ' '.join(partes) or None,
         'tarefa': {
-            'atividade_id': rec.atividade_id, 'codigo': t['codigo'], 'nivel': t['nivel'], 'tempo': t['tempo'],
-            'duracao_min': MINUTOS[t['tempo']], 'tipo': t['tipo'], 'titulo': t['titulo'],
-            'objetivo': t['objetivo'], 'instrucao': t['instrucao'],
-            # os pontos das alternativas nunca saem da API
-            'questoes': [{'ordem': q['ordem'], 'enunciado': q['enunciado'],
-                          'alternativas': [{k: a[k] for k in ('ordem', 'letra', 'texto')} for a in q['alternativas']]}
-                         for q in t['questoes']],
+            'atividade_id': atividade.id, 'codigo': codigo, 'nivel': atividade.dificuldade,
+            'tempo': faixa_tarefa, 'duracao_min': atividade.duracao_min, 'tipo': tipo,
+            'titulo': atividade.nome, 'objetivo': objetivo, 'instrucao': instrucao,
+            'questoes': [
+                {'ordem': q.ordem, 'enunciado': q.enunciado, 'alternativas': [
+                    {'ordem': a.ordem, 'letra': chr(64 + i) if i <= 26 else str(i), 'texto': a.texto}
+                    for i, a in enumerate(q.alternativas, 1)
+                ]}
+                for q in atividade.questoes
+            ],
         },
     }
 
 
 def gravar(func):
     """Confirma tudo no fim ou desfaz tudo."""
-    def wrapper(usuario_id, *args):
+    @wraps(func)
+    def wrapper(usuario_id, *args, **kwargs):
         try:
             bloquear_usuario(usuario_id)  # serializa chamadas concorrentes da mesma pessoa
-            resultado = func(usuario_id, *args)
+            resultado = func(usuario_id, *args, **kwargs)
             db.session.commit()
             return resultado
         except Exception:
@@ -248,13 +280,15 @@ def gravar(func):
 
 
 @gravar
-def recomendar_competencia(usuario_id, competencia_id, situacao):
+def selecionar_tarefas(usuario_id, competencia_id, nivel_usuario=None, *, tempo=None):
+    if nivel_usuario is not None and inteiro(nivel_usuario, 'nivel_usuario') > 4:
+        raise DadosInvalidos('nivel_usuario deve ser de 1 a 4.')
     exigir_competencia(usuario_id, competencia_id)
-    situacao = resolver_tempo(usuario_id, situacao)
+    situacao = resolver_tempo(usuario_id, (tempo, nivel_usuario))
     habilidades = db.session.scalars(db.select(Habilidade).where(
         Habilidade.competencia_id == competencia_id).order_by(Habilidade.ordem)).all()
     subs = [preencher(usuario_id, h, *situacao) for h in habilidades]
-    return {'competencia_id': competencia_id, 'tempo': situacao[0], 'habilidades': [s for s in subs if s]}
+    return {'competencia_id': competencia_id, 'tempo': situacao[0], 'habilidades': subs}
 
 
 def obter_habilidade(usuario_id, habilidade_id):
