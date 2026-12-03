@@ -1,7 +1,12 @@
 tags:
 - Recomendações
 summary: Obter as tarefas recomendadas da competência
-description: Devolve as tarefas de cada habilidade e grava em recomendacao as que faltam. Repetir devolve as mesmas. Se o nível ou o tempo mudou, troca só as que não foram feitas. O tempo vem do perfil da pessoa e volta em `tempo`. A lista vem vazia se a competência não tem tarefas.
+description: >-
+  Retorna cada habilidade da competência e até três atividades do nível do usuário.
+  As atividades são consultadas no banco, com preferência pelas que cabem no tempo
+  disponível. As ofertas ficam salvas por usuário, habilidade, rodada e posição.
+  Repetir a chamada no mesmo contexto devolve as ofertas salvas. Quando faltam
+  atividades do nível, a habilidade pode retornar uma lista menor ou vazia.
 consumes:
 - application/json
 produces:
