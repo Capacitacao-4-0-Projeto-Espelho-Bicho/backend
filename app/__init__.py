@@ -17,6 +17,19 @@ def create_app(config=None):
     db.init_app(app)
     jwt.init_app(app)
 
+    @app.after_request
+    def permitir_origens_da_api(response):
+        if request.path != "/api" and not request.path.startswith("/api/"):
+            return response
+        response.vary.add("Origin")
+        origem = request.headers.get("Origin")
+        if origem in app.config["CORS_ALLOWED_ORIGINS"]:
+            response.headers["Access-Control-Allow-Origin"] = origem
+            if request.method == "OPTIONS":
+                response.headers["Access-Control-Allow-Methods"] = response.headers.get("Allow", "")
+                response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+        return response
+
     # Rotas públicas que não exigem autenticação (login é onde o usuário recebe 
     # o token JWT pela primeira vez)
     rotas_publicas = frozenset({"auth.login", "auth.register"})

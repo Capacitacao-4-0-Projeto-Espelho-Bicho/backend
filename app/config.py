@@ -29,6 +29,14 @@ class Config:
 
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
+    CORS_ALLOWED_ORIGINS = frozenset(
+        origem.strip()
+        for origem in os.getenv(
+            "CORS_ALLOWED_ORIGINS", "https://frontend-kfpt.onrender.com"
+        ).split(",")
+        if origem.strip()
+    )
+
     # Detecta conexões que tenham expirado.
     SQLALCHEMY_ENGINE_OPTIONS = {
         "pool_pre_ping": True,
