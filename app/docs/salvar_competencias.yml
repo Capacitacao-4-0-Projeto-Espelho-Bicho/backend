@@ -2,7 +2,7 @@ tags:
 - Meu nivelamento
 summary: Salvar competências escolhidas
 description: Substitui a seleção completa do usuário identificado no JWT. IDs devem
-  existir, ser positivos e não repetidos. Lista vazia remove todas as escolhas ativas.
+  existir, ser positivos e não repetidos. A ordem da lista é salva como prioridade. Lista vazia remove todas as escolhas ativas.
   Competências removidas ficam inativas, sem apagar avaliações; escolhê-las novamente
   preserva o histórico e permite retomar uma avaliação aberta. Campos de identificação
   do usuário no corpo não são usados. A alteração é atômica e idempotente.

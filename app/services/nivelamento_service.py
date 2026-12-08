@@ -30,7 +30,7 @@ def listar_escolhidas(usuario_id):
         db.select(Competencia).join(UsuarioCompetencia,
             UsuarioCompetencia.competencia_id == Competencia.id).where(
                 UsuarioCompetencia.usuario_id == usuario_id, UsuarioCompetencia.ativa.is_(True)
-            ).order_by(Competencia.id)
+            ).order_by(UsuarioCompetencia.prioridade.nulls_last(), Competencia.id)
     ).all()
     if not competencias:
         return []
@@ -74,11 +74,16 @@ def salvar_escolhidas(usuario_id, dados):
         existentes = db.session.scalars(db.select(UsuarioCompetencia).where(
             UsuarioCompetencia.usuario_id == usuario_id
         )).all()
+        prioridades = {competencia_id: ordem for ordem, competencia_id in enumerate(ids, 1)}
         for selecao in existentes:
-            selecao.ativa = selecao.competencia_id in encontrados
+            selecao.prioridade = prioridades.get(selecao.competencia_id)
+            selecao.ativa = selecao.prioridade is not None
         cadastradas = {s.competencia_id for s in existentes}
-        for competencia_id in encontrados - cadastradas:
-            db.session.add(UsuarioCompetencia(usuario_id=usuario_id, competencia_id=competencia_id))
+        for competencia_id, prioridade in prioridades.items():
+            if competencia_id not in cadastradas:
+                db.session.add(UsuarioCompetencia(
+                    usuario_id=usuario_id, competencia_id=competencia_id, prioridade=prioridade,
+                ))
         db.session.flush()
         resultado = listar_escolhidas(usuario_id)
         db.session.commit()
@@ -154,9 +159,12 @@ def iniciar_nivelamento(usuario_id, competencia_id):
             selecionada = por_habilidade.setdefault(habilidade_id, None)
             if selecionada is None and tarefa is not None and len(tarefa.alternativas) >= 2:
                 por_habilidade[habilidade_id] = tarefa
-        if not por_habilidade or None in por_habilidade.values():
+        if not por_habilidade:
+            raise NivelamentoIndisponivel('A competência ainda não tem habilidades cadastradas.')
+        faltantes = [str(habilidade_id) for habilidade_id, tarefa in por_habilidade.items() if tarefa is None]
+        if faltantes:
             raise NivelamentoIndisponivel(
-                'Cada habilidade da competência precisa ter uma questão de nivelamento completa.'
+                'Falta uma questão de nivelamento completa nas habilidades: ' + ', '.join(faltantes) + '.'
             )
         tarefas = list(por_habilidade.values())
         maximos = {t.id: max(a.pontuacao for a in t.alternativas) for t in tarefas}
