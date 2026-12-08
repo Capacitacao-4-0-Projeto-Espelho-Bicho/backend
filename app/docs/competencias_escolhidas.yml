@@ -1,7 +1,7 @@
 tags:
 - Meu nivelamento
 summary: Consultar competências escolhidas
-description: Retorna somente as competências ativas do usuário do JWT, por ID, com
+description: Retorna somente as competências ativas do usuário do JWT, na ordem salva na seleção, com
   status pendente, em_andamento ou concluida. Sem tentativa, ou após cancelamento,
   retorna pendente e avaliacao_id nulo. Quando concluída, inclui o nível obtido. Retorna
   [] quando não há escolhas. Não aceita consultar seleções de outras pessoas.

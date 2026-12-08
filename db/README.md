@@ -234,3 +234,33 @@ WHERE versao_fonte = 'v2_tarefas_embeddings';
 
 Com o catálogo de criatividade carregado, o esperado é 60 vetores e 54
 vínculos.
+
+## Início das práticas e ordem das competências
+
+Em um banco local existente, aplique a migração
+[008_inicio_pratica_e_prioridade.sql](migrations/008_inicio_pratica_e_prioridade.sql).
+Os scripts de instalação nova já incluem as colunas. A migração recupera os
+horários de início que já estavam em `execucao`. A seleção anterior à migração
+mantém a ordem por ID até o próximo PUT, pois a ordem original não era gravada.
+
+No Swagger em `/dev`, autorize com o token da sua conta de teste e siga este fluxo.
+
+1. Envie `{"competencia_ids":[3,1,2]}` no PUT de competências. Confira que
+   o PUT e o GET retornam as três na mesma ordem.
+2. Em uma competência com práticas, gere as recomendações com o POST e guarde
+   o `id` de uma tarefa. Faça o PATCH da recomendação com
+   `{"status":"em_andamento"}`. O backend registra o início no horário do servidor.
+3. Faça login de novo na mesma conta e consulte o GET de recomendações.
+   Confirme o mesmo ID, status e `data_inicio` em UTC. Um segundo PATCH de início
+   usa a mesma data. Ao concluir, a execução reaproveita essa data.
+4. Para testar o nivelamento de Pensamento Crítico, execute
+   [a carga local de perguntas](seeds/nivelamento_pensamento_critico.sql),
+   selecione a competência 1 e chame seu POST de nivelamento. Um banco com
+   o catálogo padrão deve retornar seis questões, uma por habilidade.
+   Revise o conteúdo e a pontuação antes de usar a carga em produção.
+
+Use [auditar_catalogo.sql](../scripts/auditar_catalogo.sql) para verificar a
+cobertura. O relatório lista a questão de nivelamento que seria usada e a
+quantidade de práticas elegíveis por habilidade e por dificuldade. Zero
+significa que não há prática para aquela combinação. De um a dois, há
+tarefas disponíveis, mas o catálogo ainda não preenche as três vagas.

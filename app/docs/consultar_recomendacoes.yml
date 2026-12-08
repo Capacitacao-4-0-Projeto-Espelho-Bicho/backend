@@ -3,7 +3,8 @@ tags:
 summary: Ler as tarefas já gravadas da competência, sem gravar nada
 description: >-
   Devolve, no mesmo formato do POST, as tarefas da rodada atual de cada habilidade que já
-  estão gravadas para o usuário. Não escolhe tarefas nem altera o perfil. O tempo é o do
+  estão gravadas para o usuário. Cada tarefa inclui `data_inicio` em ISO 8601 com fuso UTC,
+  ou nulo quando o início ainda não foi registrado. Não escolhe tarefas nem altera o perfil. O tempo é o do
   perfil (perfil_usuario.tempo). `desatualizada` é true quando o POST mudaria algo agora:
   habilidade ainda sem tarefas (primeiro acesso), vaga vazia que tem atividade disponível ou
   tarefa aberta escolhida para outro nível ou tempo (nivel_usado/tempo_usado diferentes da

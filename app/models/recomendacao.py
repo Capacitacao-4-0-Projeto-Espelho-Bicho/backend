@@ -13,6 +13,7 @@ class Recomendacao(db.Model):
     regra_usada = db.Column(sa.VARCHAR(length=100), nullable=False)
     status = db.Column(sa.VARCHAR(length=20), nullable=False, server_default=sa.text("'gerada'::character varying"))
     motivo_recusa = db.Column(sa.TEXT(), nullable=True)
+    data_inicio = db.Column(sa.TIMESTAMP(), nullable=True)
     data_decisao = db.Column(sa.TIMESTAMP(), nullable=True)
     competencia_id = db.Column(sa.INTEGER(), nullable=False)
     usuario_trilha_id = db.Column(sa.INTEGER(), nullable=True)

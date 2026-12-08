@@ -1,7 +1,7 @@
 tags:
 - Recomendações
-summary: Concluir, recusar ou pular uma tarefa
-description: Recusar exige motivo e põe outra tarefa na vaga. O motivo "tempo" traz uma faixa mais curta e "dificil" um nível abaixo. Concluir exige todas as respostas e a utilidade, gravadas junto com a conclusão; repetir não grava de novo. Não retorna pontuações.
+summary: Iniciar, concluir, recusar ou pular uma tarefa
+description: O status em_andamento registra data_inicio em UTC no primeiro início e preserva a data nas repetições. Recusar exige motivo e põe outra tarefa na vaga. O motivo "tempo" traz uma faixa mais curta e "dificil" um nível abaixo. Concluir exige todas as respostas e a utilidade, gravadas junto com a conclusão; repetir não grava de novo. Não retorna pontuações.
 consumes:
 - application/json
 produces:
@@ -22,7 +22,7 @@ parameters:
     properties:
       status:
         type: string
-        enum: [concluida, recusada, pulada]
+        enum: [em_andamento, concluida, recusada, pulada]
       motivo:
         type: string
       respostas:

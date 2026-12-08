@@ -293,6 +293,7 @@ def serializar(rec, atividade, habilidade, motivos, nivel, tempo):
         'id': rec.id, 'ordem': rec.ordem, 'status': rec.status, 'regra': rec.regra_usada,
         'nota': float(rec.nota), 'nivel': rec.nivel_usado, 'tempo': rec.tempo_usado,
         'ajustada': ' '.join(partes) or None,
+        'data_inicio': rec.data_inicio.replace(tzinfo=timezone.utc).isoformat() if rec.data_inicio else None,
         'tarefa': {
             'atividade_id': atividade.id, 'codigo': codigo, 'nivel': atividade.dificuldade,
             'tempo': faixa_tarefa, 'duracao_min': atividade.duracao_min, 'tipo': tipo,
@@ -380,7 +381,7 @@ def ler_resultado(dados):
     return escolhidas, utilidade, min(duracao, DURACAO_MAX_SEG)
 
 
-def salvar_resultado(rec, escolhidas, utilidade, duracao):
+def salvar_resultado(rec, escolhidas, utilidade):
     """Grava a execução concluída, as respostas com os pontos da época e a utilidade."""
     atividade = db.session.get(Atividade, rec.atividade_id)
     questoes = {q.ordem: q for q in atividade.questoes}
@@ -397,7 +398,7 @@ def salvar_resultado(rec, escolhidas, utilidade, duracao):
     fim = rec.data_decisao
     execucao = Execucao(
         recomendacao_id=rec.id, atividade_id=rec.atividade_id, status='concluida',
-        data_inicio=fim - timedelta(seconds=duracao), data_conclusao=fim, pontuacao_total=total,
+        data_inicio=rec.data_inicio, data_conclusao=fim, pontuacao_total=total,
         # o banco não aceita máximo zero: sem pontos possíveis não há percentual
         pontuacao_maxima=maximo or None,
         percentual_pontuacao=(total * 100 / maximo).quantize(Decimal('0.01'), ROUND_HALF_UP) if maximo else None,
@@ -416,8 +417,8 @@ def salvar_resultado(rec, escolhidas, utilidade, duracao):
 @gravar
 def decidir(usuario_id, recomendacao_id, dados, situacao):
     status, motivo = dados.get('status'), dados.get('motivo')
-    if status not in ('concluida', 'recusada', 'pulada'):
-        raise DadosInvalidos('Informe status: concluida, recusada ou pulada.')
+    if status not in ('em_andamento', 'concluida', 'recusada', 'pulada'):
+        raise DadosInvalidos('Informe status: em_andamento, concluida, recusada ou pulada.')
     if status == 'recusada' and (not isinstance(motivo, str) or not motivo.strip()):
         raise DadosInvalidos('Informe o motivo da recusa.')
     if motivo is not None and (not isinstance(motivo, str) or len(motivo) > MOTIVO_MAX):
@@ -432,14 +433,21 @@ def decidir(usuario_id, recomendacao_id, dados, situacao):
     situacao = resolver_tempo(usuario_id, situacao)
     if rec.rodada != rodada_atual(historico(usuario_id, habilidade.id)):
         raise Conflito('Esta tarefa não é da rodada atual.')
-    if rec.status == 'gerada':
-        rec.status, rec.data_decisao = status, agora()
-        rec.motivo_recusa = motivo.strip() or None if motivo else None
-        db.session.flush()
-        if resultado:
-            salvar_resultado(rec, *resultado)
-    elif rec.status != status:  # repetir a mesma decisão é inofensivo
-        raise Conflito('Esta tarefa já foi decidida.')
+    if rec.status != status:
+        if rec.status not in ('gerada', 'aceita', 'em_andamento'):
+            raise Conflito('Esta tarefa já foi decidida.')
+        rec.status = status
+        if status == 'em_andamento':
+            rec.data_inicio = rec.data_inicio or agora()
+        else:
+            rec.data_decisao = agora()
+            rec.motivo_recusa = motivo.strip() or None if motivo else None
+            if resultado:
+                escolhidas, utilidade, duracao = resultado
+                rec.data_inicio = rec.data_inicio or rec.data_decisao - timedelta(seconds=duracao)
+                salvar_resultado(rec, escolhidas, utilidade)
+    elif status == 'em_andamento' and rec.data_inicio is None:
+        rec.data_inicio = agora()
     return preencher(usuario_id, habilidade, *situacao)
 
 
