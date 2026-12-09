@@ -3,7 +3,7 @@ tags:
 summary: Consultar competências escolhidas
 description: Retorna somente as competências ativas do usuário do JWT, na ordem salva na seleção, com
   status pendente, em_andamento ou concluida. Sem tentativa, ou após cancelamento,
-  retorna pendente e avaliacao_id nulo. Quando concluída, inclui o nível obtido. Retorna
+  retorna pendente e avaliacao_id nulo. Quando concluída, inclui o nível obtido. `nivel_atual` é o nível em uso (modelo de nível). Retorna
   [] quando não há escolhas. Não aceita consultar seleções de outras pessoas.
 produces:
 - application/json
@@ -45,6 +45,36 @@ responses:
               nivel:
                 type: object
                 x-nullable: true
+                properties:
+                  id: *id001
+                  nome: *id002
+          nivel_atual:
+            type: object
+            description: >-
+              Nível em uso, o que o app mostra e usa para escolher as tarefas. Vem do modelo de nível,
+              recalculado a cada interação a partir do nivelamento (`nivelamento.nivel`, que continua
+              guardado) e do que a pessoa fez com as tarefas. `origem` é `modelo`, `retorno` (sugestão
+              de volta aceita, ainda valendo) ou `teste` (nível forçado em desenvolvimento).
+              `chance_pelo_menos` traz P(nível >= 1..4); o nível é o mais alto com 70% ou mais.
+            properties:
+              id: *id001
+              nome: *id002
+              origem:
+                type: string
+                enum: [modelo, retorno, teste]
+              chance_pelo_menos:
+                type: array
+                items:
+                  type: number
+          sugestao_retorno:
+            type: object
+            x-nullable: true
+            description: >-
+              Depois de 14 dias ou mais sem nada na competência, sugere recomeçar um nível abaixo.
+              Responda em POST /api/usuarios/me/competencias/{id}/nivel/retorno.
+            properties:
+              nivel:
+                type: object
                 properties:
                   id: *id001
                   nome: *id002

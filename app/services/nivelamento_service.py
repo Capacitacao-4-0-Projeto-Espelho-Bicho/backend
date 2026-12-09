@@ -9,6 +9,7 @@ from app.models import (
     User, Competencia, UsuarioCompetencia, AvaliacaoUsuario, AvaliacaoTarefa,
     Tarefa, Habilidade, Nivel, Alternativa, RespostaTarefa, ProgressoUsuario,
 )
+from app.services import nivel_estimado
 from app.services.atividade_service import DadosInvalidos, inteiro
 
 
@@ -56,6 +57,8 @@ def listar_escolhidas(usuario_id):
                 'avaliacao_id': None if pendente else avaliacao.id,
                 'nivel': {'id': nivel.id, 'nome': nivel.nome} if nivel and not pendente else None,
             },
+            # nível em uso (modelo de nível; o nivelamento é uma das entradas) e sugestão depois de ausência
+            **nivel_estimado.resumo(nivel_estimado.estimar(usuario_id, competencia.id)),
         })
     return resultado
 

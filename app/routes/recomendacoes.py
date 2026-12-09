@@ -78,3 +78,10 @@ def refazer(usuario_id, dados, situacao, habilidade_id):
 @swag_from('../docs/desfazer_refazer.yml')
 def desfazer(usuario_id, dados, situacao, habilidade_id):
     return servico.desfazer_refazer(usuario_id, habilidade_id, situacao)
+
+
+@recomendacoes_bp.post('/usuarios/me/competencias/<int:competencia_id>/nivel/retorno')
+@rota
+@swag_from('../docs/responder_retorno.yml')
+def responder_retorno(usuario_id, dados, situacao, competencia_id):
+    return servico.responder_retorno(usuario_id, competencia_id, dados, situacao)

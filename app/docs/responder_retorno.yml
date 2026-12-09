@@ -1,0 +1,46 @@
+tags:
+- Recomendações
+summary: Responder à sugestão de recomeçar um nível abaixo depois de uma ausência
+description: >-
+  Quem volta depois de 14 dias ou mais sem nada na competência recebe, em `sugestao_retorno` (na lista
+  de competências e nas respostas das recomendações), a sugestão de recomeçar um nível abaixo. A ausência
+  sozinha nunca baixa o nível. Com `aceitar: true`, o nível sugerido passa a valer até 3 tarefas
+  concluídas (ou até o modelo dar um nível ainda mais baixo) e as tarefas ainda não começadas são trocadas.
+  Com `aceitar: false`, nada muda e a sugestão não aparece de novo até a próxima ausência. A resposta
+  é a mesma do POST de recomendações.
+consumes:
+- application/json
+produces:
+- application/json
+security:
+- BearerAuth: []
+parameters:
+- in: path
+  name: competencia_id
+  required: true
+  type: integer
+  minimum: 1
+- in: body
+  name: body
+  required: true
+  schema:
+    type: object
+    required: [aceitar]
+    properties:
+      aceitar:
+        type: boolean
+responses:
+  200:
+    description: Tarefas por habilidade, com o nível em uso (`nivel_atual`).
+  400:
+    description: Dados inválidos.
+  401:
+    description: Token ausente/expirado ou conta inexistente/inativa.
+  403:
+    description: Papel sem permissão.
+  404:
+    description: Competência não selecionada.
+  409:
+    description: Não há sugestão pendente, ou conflito de integridade.
+  422:
+    description: Token inválido ou diferente de acesso.

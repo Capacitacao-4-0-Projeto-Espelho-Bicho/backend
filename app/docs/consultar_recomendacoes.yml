@@ -10,6 +10,8 @@ description: >-
   tarefa aberta escolhida para outro nível ou tempo (nivel_usado/tempo_usado diferentes da
   situação atual, por exemplo depois do nivelamento). Nesse caso as tarefas vencidas não vêm
   na resposta e o cliente deve chamar o POST, que grava e devolve as tarefas certas.
+  O nível das tarefas é o nível em uso (`nivel_atual`, do modelo de nível), recalculado nesta chamada;
+  `sugestao_retorno` sugere recomeçar um nível abaixo depois de uma ausência (ver /nivel/retorno).
 produces:
 - application/json
 security:
