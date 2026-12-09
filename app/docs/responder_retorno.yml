@@ -4,10 +4,10 @@ summary: Responder à sugestão de recomeçar um nível abaixo depois de uma aus
 description: >-
   Quem volta depois de 14 dias ou mais sem nada na competência recebe, em `sugestao_retorno` (na lista
   de competências e nas respostas das recomendações), a sugestão de recomeçar um nível abaixo. A ausência
-  sozinha nunca baixa o nível. Com `aceitar: true`, o nível sugerido passa a valer até 3 tarefas
-  concluídas (ou até o modelo dar um nível ainda mais baixo) e as tarefas ainda não começadas são trocadas.
-  Com `aceitar: false`, nada muda e a sugestão não aparece de novo até a próxima ausência. A resposta
-  é a mesma do POST de recomendações.
+  sozinha nunca baixa o nível. Com `aceitar: true`, o nível sugerido passa a ser o nível em uso e as
+  tarefas ainda não começadas são trocadas; depois de 3 tarefas concluídas, recusadas ou puladas, o modelo
+  pode sugerir voltar ao nível anterior (`sugestao_mudanca`). Com `aceitar: false`, nada muda e a sugestão
+  não aparece de novo até a próxima ausência. A resposta é a mesma do POST de recomendações.
 consumes:
 - application/json
 produces:

@@ -1,16 +1,24 @@
-"""O nível em uso de cada pessoa em cada competência, recalculado a cada interação.
+"""O nível em uso de cada pessoa em cada competência e as sugestões de mudá-lo.
 
 O modelo (random forest nivel_rf_v1, ver nivel_modelo.py) dá a chance de a pessoa estar pelo menos em cada
-nível; o nível dela é o mais difícil com chance de 70% ou mais. As entradas são o nivelamento, o tempo do
-perfil e o que ela fez com as tarefas (nivel_entradas.py). O nivelamento continua guardado e é uma das
-entradas: sem histórico, o modelo devolve o próprio nivelamento.
+nível; o nível do modelo é o mais difícil com chance de 70% ou mais. As entradas são o nivelamento, o tempo do
+perfil e o que ela fez com as tarefas (nivel_entradas.py). O modelo é recalculado a cada interação.
 
-Ausência nunca baixa o nível sozinha (decisão de 09/12/2026). Quem volta depois de DIAS_PARA_SUGERIR_VOLTA
-dias sem nada na competência recebe a sugestão de recomeçar um nível abaixo. Se aceitar, esse nível vale até
-CONCLUSOES_COM_VOLTA tarefas concluídas, a não ser que o modelo dê um nível ainda mais baixo.
+O nível em uso só muda por escolha da pessoa (decisão de 09/12/2026):
+  * o nivelamento concluído define o nível em uso;
+  * quando o nível do modelo é outro, a pessoa recebe a sugestão de mudar (sugestao_mudanca), com o motivo
+    (nivel_motivo.py), e aceita ou continua no nível. A sugestão só aparece depois de
+    DECISOES_ENTRE_SUGESTOES tarefas concluídas, recusadas ou puladas desde que o nível foi definido (pelo
+    nivelamento ou por uma resposta), para não perguntar de novo logo depois de uma resposta;
+  * ausência nunca baixa o nível. Quem volta depois de DIAS_PARA_SUGERIR_VOLTA dias sem nada na competência
+    recebe a sugestão de recomeçar um nível abaixo (sugestao_retorno). Enquanto ela espera resposta, não há
+    sugestão do modelo.
+O nível em uso fica em estimativa_nivel.nivel_vigente, na linha mais recente; um nivelamento concluído depois
+dela vale no lugar. Sem linha nem nivelamento, vale o nível do modelo.
 
 Cada estimativa feita por uma interação fica em estimativa_nivel (também é o registro para treinar com
-dados reais). Abrir as tarefas só grava quando algo mudou; decisões gravam sempre.
+dados reais), e cada resposta a uma sugestão também. Abrir as tarefas só grava quando algo mudou; decisões
+gravam sempre.
 """
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -21,13 +29,14 @@ import sqlalchemy as sa
 
 from app.extensions import db
 from app.models import EstimativaNivel, Nivel
-from app.services import nivel_entradas
+from app.services import nivel_entradas, nivel_motivo
 from app.services.nivel_modelo import ModeloNivel
 
 ARQUIVO_MODELO = Path(__file__).resolve().parent.parent / 'data' / 'nivel' / 'modelo_nivel_v1.json'
 DIAS_PARA_SUGERIR_VOLTA = 14
-CONCLUSOES_COM_VOLTA = 3
+DECISOES_ENTRE_SUGESTOES = 3
 GATILHOS_QUE_SEMPRE_GRAVAM = ('inicio', 'conclusao', 'recusa', 'pulo')
+GATILHOS_DE_RESPOSTA = ('retorno', 'mudanca')  # linhas que gravam uma resposta da pessoa a uma sugestão
 CASAS = 4  # das chances gravadas
 # Parte dos carimbos vem do relógio do banco e parte do relógio do app: uma resposta ou conclusão gravada
 # logo depois da volta pode aparecer alguns segundos antes dela.
@@ -63,6 +72,24 @@ CONSULTA_CONCLUSOES = sa.text("""
       AND (CAST(:agora AS timestamp) IS NULL OR e.data_conclusao <= :agora)
 """)
 
+# Tarefas concluídas, recusadas ou puladas depois de `desde` (sem `desde`, todas).
+CONSULTA_DECISOES = sa.text("""
+    SELECT count(*) FROM capacitacao.recomendacao
+    WHERE usuario_id = :usuario_id AND competencia_id = :competencia_id AND rodada IS NOT NULL
+      AND status IN ('concluida', 'recusada', 'pulada')
+      AND (CAST(:desde AS timestamp) IS NULL OR data_decisao > :desde)
+      AND (CAST(:agora AS timestamp) IS NULL OR data_decisao <= :agora)
+""")
+
+# O último nivelamento concluído (o mesmo de nivel_entradas.CONSULTA_PESSOA), com a data.
+CONSULTA_NIVELAMENTO = sa.text("""
+    SELECT nivel_id, data_conclusao FROM capacitacao.avaliacao_usuario
+    WHERE usuario_id = :usuario_id AND competencia_id = :competencia_id
+      AND tipo = 'nivelamento' AND status = 'concluida' AND nivel_id IS NOT NULL
+      AND (CAST(:agora AS timestamp) IS NULL OR data_conclusao <= :agora)
+    ORDER BY data_conclusao DESC NULLS LAST, id DESC LIMIT 1
+""")
+
 
 @lru_cache(maxsize=1)
 def modelo():
@@ -76,21 +103,21 @@ def agora_utc():
 @dataclass
 class Estimativa:
     nivel: int  # o nível em uso
-    origem: str  # 'modelo' ou 'retorno' (a volta aceita ainda vale e está abaixo do modelo)
+    origem: str  # 'modelo' (o nível em uso é o do modelo) ou 'mantido' (é outro: ver resumo)
     nivel_modelo: int
     chances: list  # P(nível >= 1..4), calibrada
     entradas: dict
     sugestao_retorno: 'int | None'  # nível sugerido depois de uma ausência, ainda sem resposta
+    sugestao_mudanca: 'int | None' = None  # o nível do modelo, sugerido à pessoa e ainda sem resposta
+    motivo: 'str | None' = None  # por que sugerir sugestao_mudanca (nivel_motivo.py)
 
     def chance(self, nivel):
         return self.chances[nivel - 1]
 
 
-def _ultima(usuario_id, competencia_id, agora=None, **filtros):
+def _ultima(usuario_id, competencia_id, agora=None, *condicoes):
     consulta = db.select(EstimativaNivel).where(
-        EstimativaNivel.usuario_id == usuario_id, EstimativaNivel.competencia_id == competencia_id,
-        *(getattr(EstimativaNivel, campo) == valor for campo, valor in filtros.items()),
-    )
+        EstimativaNivel.usuario_id == usuario_id, EstimativaNivel.competencia_id == competencia_id, *condicoes)
     if agora is not None:
         consulta = consulta.where(EstimativaNivel.criado_em <= agora)
     return db.session.scalar(consulta.order_by(EstimativaNivel.criado_em.desc(), EstimativaNivel.id.desc()).limit(1))
@@ -101,12 +128,34 @@ def _conclusoes_desde(usuario_id, competencia_id, desde, agora=None):
         'usuario_id': usuario_id, 'competencia_id': competencia_id, 'desde': desde, 'agora': agora})
 
 
-def nivel_da_volta(usuario_id, competencia_id, agora=None):
-    """O nível da volta aceita, enquanto valer (menos de CONCLUSOES_COM_VOLTA tarefas concluídas desde então)."""
-    aceita = _ultima(usuario_id, competencia_id, agora, origem='retorno_aceito')
-    if aceita is None or _conclusoes_desde(usuario_id, competencia_id, aceita.criado_em, agora) >= CONCLUSOES_COM_VOLTA:
-        return None
-    return aceita.nivel_vigente
+def _decisoes_desde(usuario_id, competencia_id, desde, agora=None):
+    return db.session.scalar(CONSULTA_DECISOES, {
+        'usuario_id': usuario_id, 'competencia_id': competencia_id, 'desde': desde, 'agora': agora})
+
+
+def nivel_definido(usuario_id, competencia_id, agora=None):
+    """(nível em uso antes do modelo desta chamada, quando a pessoa o definiu). O nível é o da linha mais
+    recente de estimativa_nivel, ou o do nivelamento se ele é mais novo que ela: concluído depois dela, ou
+    com outro nível que o nivelamento gravado nela (vale também para nivelamento sem data). A data é a do
+    nivelamento ou da última resposta a uma sugestão, a mais recente. Sem linha nem nivelamento, o nível é
+    None (vale o do modelo); sem nivelamento nem resposta, a data é None."""
+    nivelamento = db.session.execute(CONSULTA_NIVELAMENTO, {
+        'usuario_id': usuario_id, 'competencia_id': competencia_id, 'agora': agora}).first()
+    nivelado_em = nivelamento.data_conclusao if nivelamento else None
+    resposta = _ultima(usuario_id, competencia_id, agora, EstimativaNivel.gatilho.in_(GATILHOS_DE_RESPOSTA))
+    desde = max((d for d in (nivelado_em, resposta.criado_em if resposta else None) if d), default=None)
+    ultima = _ultima(usuario_id, competencia_id, agora)
+    if nivelamento and (ultima is None or nivelamento.nivel_id != ultima.nivel_nivelamento
+                        or (nivelado_em is not None and nivelado_em > ultima.criado_em)):
+        return nivelamento.nivel_id, desde
+    return (ultima.nivel_vigente if ultima else None), desde
+
+
+def referencia(usuario_id, competencia_id, entradas, agora=None):
+    """As entradas da última estimativa em que o modelo dava o nível em uso; sem ela, as de quem não tem
+    histórico. É com elas que nivel_motivo compara as de agora."""
+    linha = _ultima(usuario_id, competencia_id, agora, EstimativaNivel.nivel_modelo == EstimativaNivel.nivel_vigente)
+    return linha.entradas if linha else nivel_motivo.sem_historico(entradas)
 
 
 def inicio_da_volta(usuario_id, competencia_id, agora=None):
@@ -115,11 +164,11 @@ def inicio_da_volta(usuario_id, competencia_id, agora=None):
     janela = timedelta(days=DIAS_PARA_SUGERIR_VOLTA)
     linha = db.session.execute(CONSULTA_ATIVIDADE, {
         'usuario_id': usuario_id, 'competencia_id': competencia_id, 'agora': agora, 'janela': janela}).one()
-    referencia = agora or agora_utc()
+    momento = agora or agora_utc()
     if linha.ultima is None:
         return None  # primeiro acesso não é volta
-    if referencia - linha.ultima >= janela:
-        return referencia
+    if momento - linha.ultima >= janela:
+        return momento
     return linha.volta
 
 
@@ -131,7 +180,7 @@ def sugestao_pendente(usuario_id, competencia_id, nivel, agora=None):
     volta = inicio_da_volta(usuario_id, competencia_id, agora)
     if volta is None:
         return None
-    resposta = _ultima(usuario_id, competencia_id, agora, gatilho='retorno')
+    resposta = _ultima(usuario_id, competencia_id, agora, EstimativaNivel.gatilho == 'retorno')
     if resposta is not None and resposta.criado_em >= volta - TOLERANCIA_RELOGIO:
         return None
     if _conclusoes_desde(usuario_id, competencia_id, volta - TOLERANCIA_RELOGIO, agora):
@@ -140,22 +189,30 @@ def sugestao_pendente(usuario_id, competencia_id, nivel, agora=None):
 
 
 def estimar(usuario_id, competencia_id, agora=None):
-    """O nível em uso agora, sem gravar nada."""
+    """O nível em uso agora e as sugestões pendentes, sem gravar nada."""
     entradas = nivel_entradas.ler(usuario_id, competencia_id, agora)
     nivel_modelo, chances = modelo().estimar(entradas)
-    volta = nivel_da_volta(usuario_id, competencia_id, agora)
-    nivel, origem = (volta, 'retorno') if volta is not None and volta < nivel_modelo else (nivel_modelo, 'modelo')
-    return Estimativa(nivel=nivel, origem=origem, nivel_modelo=nivel_modelo, chances=chances, entradas=entradas,
-                      sugestao_retorno=sugestao_pendente(usuario_id, competencia_id, nivel, agora))
+    definido, desde = nivel_definido(usuario_id, competencia_id, agora)
+    nivel = definido or nivel_modelo
+    retorno = sugestao_pendente(usuario_id, competencia_id, nivel, agora)
+    mudanca = motivo = None
+    if (nivel_modelo != nivel and retorno is None
+            and _decisoes_desde(usuario_id, competencia_id, desde, agora) >= DECISOES_ENTRE_SUGESTOES):
+        mudanca = nivel_modelo
+        motivo = nivel_motivo.motivo(modelo(), entradas, referencia(usuario_id, competencia_id, entradas, agora),
+                                     nivel, nivel_modelo)
+    return Estimativa(nivel=nivel, origem='modelo' if nivel == nivel_modelo else 'mantido',
+                      nivel_modelo=nivel_modelo, chances=chances, entradas=entradas,
+                      sugestao_retorno=retorno, sugestao_mudanca=mudanca, motivo=motivo)
 
 
-def _linha(usuario_id, competencia_id, gatilho, origem, nivel_vigente, estimativa, anterior):
+def _linha(usuario_id, competencia_id, gatilho, origem, nivel_vigente, estimativa, anterior, motivo=None):
     return EstimativaNivel(
         usuario_id=usuario_id, competencia_id=competencia_id, criado_em=agora_utc(), gatilho=gatilho, origem=origem,
         nivel_nivelamento=estimativa.entradas['nivel_inicial'], nivel_modelo=estimativa.nivel_modelo,
         nivel_vigente=nivel_vigente, nivel_anterior=anterior.nivel_vigente if anterior else None,
         chance_pelo_menos=[round(c, CASAS) for c in estimativa.chances], entradas=estimativa.entradas,
-        modelo_versao=modelo().versao,
+        modelo_versao=modelo().versao, motivo=motivo,
     )
 
 
@@ -173,14 +230,25 @@ def registrar(usuario_id, competencia_id, gatilho, estimativa):
     return linha
 
 
-def responder_volta(usuario_id, competencia_id, aceitar, estimativa):
-    """Grava a resposta à sugestão pendente. Quem chama confere que há sugestão."""
-    nivel = estimativa.sugestao_retorno if aceitar else estimativa.nivel
-    linha = _linha(usuario_id, competencia_id, 'retorno', 'retorno_aceito' if aceitar else 'retorno_recusado',
-                   nivel, estimativa, _ultima(usuario_id, competencia_id))
+def _responder(usuario_id, competencia_id, gatilho, origem, nivel, estimativa, motivo=None):
+    linha = _linha(usuario_id, competencia_id, gatilho, origem, nivel, estimativa,
+                   _ultima(usuario_id, competencia_id), motivo)
     db.session.add(linha)
     db.session.flush()
     return linha
+
+
+def responder_volta(usuario_id, competencia_id, aceitar, estimativa):
+    """Grava a resposta à sugestão de volta. Quem chama confere que há sugestão."""
+    return _responder(usuario_id, competencia_id, 'retorno', 'retorno_aceito' if aceitar else 'retorno_recusado',
+                      estimativa.sugestao_retorno if aceitar else estimativa.nivel, estimativa)
+
+
+def responder_mudanca(usuario_id, competencia_id, aceitar, estimativa):
+    """Grava a resposta à sugestão do modelo, com o motivo que a pessoa viu. Quem chama confere que há
+    sugestão."""
+    return _responder(usuario_id, competencia_id, 'mudanca', 'mudanca_aceita' if aceitar else 'mudanca_recusada',
+                      estimativa.sugestao_mudanca if aceitar else estimativa.nivel, estimativa, estimativa.motivo)
 
 
 def nome_do_nivel(nivel):
@@ -188,14 +256,24 @@ def nome_do_nivel(nivel):
     return registro.nome if registro else None
 
 
+def _nivel(nivel):
+    return {'id': nivel, 'nome': nome_do_nivel(nivel)}
+
+
 def resumo(estimativa, nivel_forcado=None):
-    """O nível para a API: {nivel_atual: {id, nome, origem, chance_pelo_menos}, sugestao_retorno}."""
+    """O nível para a API: {nivel_atual: {id, nome, origem, chance_pelo_menos}, sugestao_retorno,
+    sugestao_mudanca}. Com o nível de teste, não há sugestões."""
     nivel = nivel_forcado or estimativa.nivel
-    sugestao = None if nivel_forcado else estimativa.sugestao_retorno
+    retorno = None if nivel_forcado else estimativa.sugestao_retorno
+    mudanca = None if nivel_forcado else estimativa.sugestao_mudanca
     return {
         'nivel_atual': {
-            'id': nivel, 'nome': nome_do_nivel(nivel), 'origem': 'teste' if nivel_forcado else estimativa.origem,
+            **_nivel(nivel), 'origem': 'teste' if nivel_forcado else estimativa.origem,
             'chance_pelo_menos': [round(c, CASAS) for c in estimativa.chances],
         },
-        'sugestao_retorno': {'nivel': {'id': sugestao, 'nome': nome_do_nivel(sugestao)}} if sugestao else None,
+        'sugestao_retorno': {'nivel': _nivel(retorno)} if retorno else None,
+        'sugestao_mudanca': {
+            'nivel': _nivel(mudanca), 'direcao': 'descer' if mudanca < nivel else 'subir',
+            'motivo': estimativa.motivo,
+        } if mudanca else None,
     }

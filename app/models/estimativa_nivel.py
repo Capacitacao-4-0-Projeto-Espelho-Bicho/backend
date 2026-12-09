@@ -1,4 +1,5 @@
-"""Nível estimado depois de cada interação (db/migrations/009_estimativa_nivel.sql)."""
+"""Nível estimado depois de cada interação e respostas às sugestões de nível
+(db/migrations/009_estimativa_nivel.sql e 010_mudanca_nivel.sql)."""
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -20,12 +21,17 @@ class EstimativaNivel(db.Model):
     chance_pelo_menos = db.Column(JSONB, nullable=False)
     entradas = db.Column(JSONB, nullable=False)
     modelo_versao = db.Column(sa.VARCHAR(length=50), nullable=False)
+    motivo = db.Column(sa.TEXT(), nullable=True)  # a frase que a pessoa viu ao responder a uma sugestão de mudança
     __table_args__ = (
         sa.CheckConstraint(
-            "gatilho IN ('abertura', 'inicio', 'conclusao', 'recusa', 'pulo', 'refazer', 'desfazer', 'retorno')",
+            "gatilho IN ('abertura', 'inicio', 'conclusao', 'recusa', 'pulo', 'refazer', 'desfazer', 'retorno',"
+            " 'mudanca')", name='estimativa_nivel_gatilho_check',
         ),
-        sa.CheckConstraint("origem IN ('modelo', 'retorno_aceito', 'retorno_recusado')"),
-        sa.CheckConstraint("(origem = 'modelo') = (gatilho <> 'retorno')"),
+        sa.CheckConstraint(
+            "origem IN ('modelo', 'retorno_aceito', 'retorno_recusado', 'mudanca_aceita', 'mudanca_recusada')",
+            name='estimativa_nivel_origem_check',
+        ),
+        sa.CheckConstraint("(origem = 'modelo') = (gatilho NOT IN ('retorno', 'mudanca'))", name='estimativa_nivel_check'),
         sa.Index('idx_estimativa_nivel_usuario', 'usuario_id', 'competencia_id',
                  sa.text('criado_em DESC'), sa.text('id DESC')),
         {'schema': 'capacitacao'},

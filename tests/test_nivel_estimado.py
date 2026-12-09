@@ -1,8 +1,9 @@
-"""Nível em uso pelo modelo de nível (nivel_rf_v1): avaliador, entradas e o fluxo pela API."""
+"""Nível em uso e sugestões do modelo de nível (nivel_rf_v1): avaliador, entradas, motivo e o fluxo pela API."""
 import os
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 import sqlalchemy as sa
 from flask_jwt_extended import create_access_token
@@ -13,7 +14,7 @@ from app.models import (
     Atividade, AtividadeAlternativa, AtividadeQuestao, AvaliacaoUsuario, EstimativaNivel, EventoUsuario, Execucao,
     ExecucaoQuestao, FeedbackAtividade, ProgressoUsuario, Recomendacao, RespostaAtividade, User, UsuarioCompetencia,
 )
-from app.services import nivel_entradas, nivel_estimado, recomendador
+from app.services import nivel_entradas, nivel_estimado, nivel_motivo, recomendador
 
 RAIZ = Path(__file__).resolve().parents[1]
 
@@ -73,6 +74,74 @@ class AvaliadorTest(unittest.TestCase):
         self.assertEqual(nivel_entradas.calcular([], None, None, t0)['tempo_disponivel_min'], 30)
 
 
+class ModeloFixo:
+    """No lugar do modelo de nível: sempre o mesmo nível, com chances que não dependem das entradas."""
+    versao = 'teste_fixo'
+
+    def __init__(self, nivel):
+        self.nivel = nivel
+
+    def estimar(self, entradas):
+        return self.nivel, [1.0 if n <= self.nivel else 0.0 for n in (1, 2, 3, 4)]
+
+
+class ModeloDeUmaEntrada:
+    """Chances que só dependem de uma entrada: P(nível >= 3) = inicio + passo * valor."""
+    versao = 'teste_uma_entrada'
+
+    def __init__(self, campo, inicio, passo):
+        self.campo, self.inicio, self.passo = campo, inicio, passo
+
+    def estimar(self, entradas):
+        p3 = min(max(self.inicio + self.passo * (entradas[self.campo] or 0), 0.0), 1.0)
+        chances = [1.0, 1.0, p3, 0.0]
+        return max(n for n, c in zip((1, 2, 3, 4), chances) if c >= 0.7), chances
+
+
+class MotivoTest(unittest.TestCase):
+    BASE = {**REFERENCIAS[0][0], 'desistencias_14d': 0, 'taxa_conclusao_recente': 0.8, 'pontuacao_media_recente': 60.0}
+
+    def test_descida_por_desistencias(self):
+        modelo = ModeloDeUmaEntrada('desistencias_14d', 0.95, -0.15)
+        agora = {**self.BASE, 'desistencias_14d': 3}
+        self.assertEqual(modelo.estimar(agora)[0], 2)
+        self.assertEqual(nivel_motivo.motivo(modelo, agora, self.BASE, 3, 2),
+                         'Você recusou ou pulou três tarefas nos últimos 14 dias.')
+
+    def test_subida_por_nota(self):
+        modelo = ModeloDeUmaEntrada('pontuacao_media_recente', 0.0, 0.01)
+        agora = {**self.BASE, 'pontuacao_media_recente': 92.4}
+        self.assertEqual(modelo.estimar(agora)[0], 3)
+        self.assertEqual(nivel_motivo.motivo(modelo, agora, self.BASE, 2, 3),
+                         'Sua nota média nas últimas tarefas concluídas foi 92%.')
+
+    def test_conclusoes_recentes(self):
+        modelo = ModeloDeUmaEntrada('taxa_conclusao_recente', 0.0, 1.0)
+        agora = {**self.BASE, 'vistas_anteriores': 9, 'taxa_conclusao_recente': 0.2}
+        self.assertEqual(nivel_motivo.motivo(modelo, agora, self.BASE, 3, 2),
+                         'Das últimas 5 tarefas que você abriu, concluiu uma.')
+        agora = {**agora, 'taxa_conclusao_recente': 0.0}
+        self.assertEqual(nivel_motivo.motivo(modelo, agora, self.BASE, 3, 2),
+                         'Das últimas 5 tarefas que você abriu, não concluiu nenhuma.')
+
+    def test_mudanca_contra_a_direcao_nao_vira_motivo(self):
+        # a nota subiu e o modelo (ao contrário) desceu: a frase da nota não explicaria a descida
+        modelo = ModeloDeUmaEntrada('pontuacao_media_recente', 1.6, -0.01)
+        agora = {**self.BASE, 'pontuacao_media_recente': 95.0}
+        self.assertEqual(modelo.estimar(agora)[0], 2)
+        self.assertEqual(nivel_motivo.motivo(modelo, agora, self.BASE, 3, 2), nivel_motivo.frase_geral(2))
+
+    def test_sem_efeito_vale_a_frase_geral(self):
+        agora = {**self.BASE, 'desistencias_14d': 4}
+        self.assertEqual(nivel_motivo.motivo(ModeloFixo(2), agora, self.BASE, 3, 2),
+                         'Pelas suas últimas tarefas, o nível 2 parece combinar mais com você agora.')
+
+    def test_sem_historico_tem_todas_as_entradas(self):
+        vazio = nivel_motivo.sem_historico(REFERENCIAS[0][0])
+        self.assertEqual(vazio, {**REFERENCIAS[1][0], 'nivel_inicial': 3})
+        self.assertEqual(nivel_estimado.modelo().estimar(vazio)[0], 3)
+
+
 @unittest.skipUnless(os.getenv('TEST_DATABASE_URL'), 'Requer PostgreSQL descartável')
 class NivelEstimadoTest(unittest.TestCase):
     @classmethod
@@ -117,9 +186,9 @@ class NivelEstimadoTest(unittest.TestCase):
         av = AvaliacaoUsuario(usuario_id=self.usuario, competencia_id=3, status='concluida', nivel_id=nivel,
                               data_conclusao=recomendador.agora())
         db.session.add(av); db.session.flush()
-        db.session.add(ProgressoUsuario(usuario_id=self.usuario, competencia_id=3, avaliacao_id=av.id,
-                                        nivel_atual=nivel, pontuacao_total=5, pontuacao_maxima=10,
-                                        total_tarefas=6, percentual_pontuacao=50))
+        db.session.merge(ProgressoUsuario(usuario_id=self.usuario, competencia_id=3, avaliacao_id=av.id,
+                                          nivel_atual=nivel, pontuacao_total=5, pontuacao_maxima=10,
+                                          total_tarefas=6, percentual_pontuacao=50))
         db.session.commit()
 
     def competencia(self):
@@ -182,6 +251,7 @@ class NivelEstimadoTest(unittest.TestCase):
         self.assertIsNone(c['nivelamento']['nivel'])
         self.assertEqual((c['nivel_atual']['id'], c['nivel_atual']['origem']), (2, 'modelo'))
         self.assertIsNone(c['sugestao_retorno'])
+        self.assertIsNone(c['sugestao_mudanca'])
         self.nivelar(3)
         c = self.competencia()
         self.assertEqual(c['nivelamento']['nivel']['id'], 3)
@@ -208,27 +278,77 @@ class NivelEstimadoTest(unittest.TestCase):
             self.assertEqual(t['regra'], 'nivel_rf_v1')
             self.assertAlmostEqual(t['nota'], r['nivel_atual']['chance_pelo_menos'][t['nivel'] - 1], places=4)
 
-    def test_recusas_dificil_descem_o_nivel_e_as_tarefas_seguem(self):
+    def responder_mudanca(self, aceitar, status=200, **extra):
+        return self.chamar('POST', 'competencias/3/nivel/mudanca', {'aceitar': aceitar, **extra}, status=status)
+
+    def test_recusas_dificil_sugerem_descer_e_aceitar_desce(self):
         self.nivelar(3)
         for _ in range(4):
-            self.recusar_dificil()
-        r = self.recomendar()
-        nivel = r['nivel_atual']['id']
-        self.assertLess(nivel, 3)
-        self.assertEqual(self.competencia()['nivel_atual']['id'], nivel)
-        self.assertEqual(self.competencia()['nivelamento']['nivel']['id'], 3)  # o nivelamento fica guardado
+            sub = self.recusar_dificil()
+        self.assertEqual(sub['nivel_atual']['id'], 3)  # o modelo sugere; o nível em uso não muda sozinho
+        sugestao = sub['sugestao_mudanca']
+        self.assertEqual(sugestao['direcao'], 'descer')
+        self.assertLess(sugestao['nivel']['id'], 3)
+        self.assertTrue(sugestao['motivo'].endswith('.'))
+        c = self.competencia()
+        self.assertEqual((c['nivel_atual']['id'], c['nivel_atual']['origem']), (3, 'mantido'))
+        self.assertEqual(c['sugestao_mudanca'], sugestao)
+        self.assertEqual(c['nivelamento']['nivel']['id'], 3)  # o nivelamento fica guardado
+        self.assertEqual([e.gatilho for e in self.estimativas()].count('recusa'), 4)
+
+        nivel = sugestao['nivel']['id']
+        r = self.responder_mudanca(True, para=nivel)
+        self.assertEqual((r['nivel_atual']['id'], r['nivel_atual']['origem']), (nivel, 'modelo'))
+        self.assertIsNone(r['sugestao_mudanca'])
         abertas = [t for h in r['habilidades'] for t in h['tarefas'] if t['status'] == 'gerada']
         self.assertTrue(abertas)
         self.assertTrue(all(t['nivel'] <= nivel and t['tarefa']['nivel'] <= nivel for t in abertas))
-        self.assertEqual([e.gatilho for e in self.estimativas()].count('recusa'), 4)
+        ultima = self.estimativas()[-1]
+        self.assertEqual((ultima.gatilho, ultima.origem, ultima.nivel_anterior, ultima.nivel_vigente),
+                         ('mudanca', 'mudanca_aceita', 3, nivel))
+        self.assertEqual(ultima.motivo, sugestao['motivo'])
+        self.assertEqual(self.competencia()['nivel_atual']['id'], nivel)
+        self.responder_mudanca(True, status=409)  # não há mais sugestão
 
-    def test_conclusoes_boas_sobem_o_nivel(self):
+    def test_conclusoes_boas_sugerem_subir(self):
         self.nivelar(1)
         for _ in range(4):
             sub = self.concluir(melhor=True)
-        self.assertGreater(sub['nivel'], 1)
-        self.assertGreater(self.competencia()['nivel_atual']['id'], 1)
+        self.assertEqual((sub['nivel'], sub['nivel_atual']['id']), (1, 1))
+        self.assertEqual(sub['sugestao_mudanca']['direcao'], 'subir')
+        self.assertGreater(sub['sugestao_mudanca']['nivel']['id'], 1)
         self.assertEqual([e.gatilho for e in self.estimativas()].count('conclusao'), 4)
+        r = self.responder_mudanca(False)
+        self.assertEqual((r['nivel_atual']['id'], r['sugestao_mudanca']), (1, None))
+        self.assertEqual(self.estimativas()[-1].origem, 'mudanca_recusada')
+        self.assertEqual(self.competencia()['nivel_atual']['id'], 1)
+
+    def test_sugestao_espera_tres_decisoes_e_volta_depois_de_recusada(self):
+        with mock.patch.object(nivel_estimado, 'modelo', return_value=ModeloFixo(2)):
+            self.nivelar(3)
+            self.assertIsNone(self.competencia()['sugestao_mudanca'])  # o nivelamento acabou de definir o nível
+            self.responder_mudanca(True, status=409)
+            for _ in range(2):
+                self.assertIsNone(self.recusar_dificil()['sugestao_mudanca'])
+            sub = self.recusar_dificil()
+            self.assertEqual(sub['sugestao_mudanca'], {
+                'nivel': {'id': 2, 'nome': 'Básico'}, 'direcao': 'descer',
+                'motivo': 'Pelas suas últimas tarefas, o nível 2 parece combinar mais com você agora.'})
+            self.chamar('POST', 'competencias/3/nivel/mudanca', {'aceitar': 'sim'}, status=400)
+            self.responder_mudanca(True, status=400, para=0)
+            self.responder_mudanca(True, status=409, para=1)  # a pessoa viu outra sugestão
+            self.assertEqual(self.estimativas()[-1].gatilho, 'recusa')  # nada gravado
+            r = self.responder_mudanca(False, para=2)
+            self.assertEqual((r['nivel_atual']['id'], r['nivel_atual']['origem'], r['sugestao_mudanca']),
+                             (3, 'mantido', None))
+            for _ in range(2):
+                self.assertIsNone(self.recusar_dificil()['sugestao_mudanca'])
+            self.assertEqual(self.recusar_dificil()['sugestao_mudanca']['nivel']['id'], 2)
+            self.nivelar(4)  # um nivelamento novo define o nível e recomeça a contagem
+            c = self.competencia()
+            self.assertEqual((c['nivel_atual']['id'], c['sugestao_mudanca']), (4, None))
+            self.assertEqual(self.recomendar()['nivel_atual']['id'], 4)
+            self.assertEqual(self.estimativas()[-1].nivel_vigente, 4)
 
     def test_repetir_a_decisao_nao_grava_de_novo(self):
         self.nivelar(2)
@@ -251,27 +371,32 @@ class NivelEstimadoTest(unittest.TestCase):
         r = self.chamar('POST', 'competencias/3/nivel/retorno', {'aceitar': False})
         self.assertEqual(r['nivel_atual']['id'], 3)
         self.assertIsNone(r['sugestao_retorno'])
+        self.assertIsNone(r['sugestao_mudanca'])
         self.assertIsNone(self.competencia()['sugestao_retorno'])
         self.assertEqual(self.estimativas()[-1].origem, 'retorno_recusado')
 
-    def test_aceitar_a_volta_desce_ate_tres_conclusoes(self):
+    def test_aceitar_a_volta_desce_e_depois_o_modelo_sugere_voltar(self):
         self.nivelar(3)
         self.recomendar()
         self.envelhecer(21)
         self.chamar('POST', 'competencias/3/nivel/retorno', {'aceita': True}, status=400)
         r = self.chamar('POST', 'competencias/3/nivel/retorno', {'aceitar': True})
-        self.assertEqual((r['nivel_atual']['id'], r['nivel_atual']['origem']), (2, 'retorno'))
+        self.assertEqual((r['nivel_atual']['id'], r['nivel_atual']['origem']), (2, 'mantido'))
         self.assertIsNone(r['sugestao_retorno'])
+        self.assertIsNone(r['sugestao_mudanca'])  # logo depois da resposta, o modelo não sugere
         abertas = [t for h in r['habilidades'] for t in h['tarefas'] if t['status'] == 'gerada']
         self.assertTrue(abertas and all(t['nivel'] <= 2 for t in abertas))
         for _ in range(2):
-            self.concluir(melhor=True)
-        self.assertEqual(self.competencia()['nivel_atual']['origem'], 'retorno')
-        self.concluir(melhor=True)
-        c = self.competencia()
-        self.assertEqual(c['nivel_atual']['origem'], 'modelo')
-        self.assertGreaterEqual(c['nivel_atual']['id'], 2)
+            sub = self.concluir(melhor=True)
+            self.assertEqual((sub['nivel'], sub['sugestao_mudanca']), (2, None))
+        sub = self.concluir(melhor=True)
+        self.assertEqual(sub['nivel'], 2)  # voltar ao nível de antes também é uma sugestão
+        self.assertEqual(sub['sugestao_mudanca']['direcao'], 'subir')
+        r = self.responder_mudanca(True)
+        self.assertGreater(r['nivel_atual']['id'], 2)
 
-    def test_migracao_009_pode_repetir(self):
-        with db.engine.begin() as c:
-            c.exec_driver_sql((RAIZ / 'db/migrations/009_estimativa_nivel.sql').read_text())
+    def test_migracoes_009_e_010_podem_repetir(self):
+        for _ in range(2):
+            with db.engine.begin() as c:
+                for nome in ('009_estimativa_nivel.sql', '010_mudanca_nivel.sql'):
+                    c.exec_driver_sql((RAIZ / 'db/migrations' / nome).read_text())

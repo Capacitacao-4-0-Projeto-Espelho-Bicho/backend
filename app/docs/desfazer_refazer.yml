@@ -29,7 +29,9 @@ parameters:
           tarefas ainda não feitas se ajustam a ela.
 responses:
   200:
-    description: Tarefas da rodada anterior.
+    description: >-
+      Tarefas da rodada anterior. Também traz `nivel_atual`, `sugestao_retorno` e `sugestao_mudanca`,
+      como a lista de competências: a ação pode ter feito o modelo sugerir outro nível.
   400:
     description: Dados inválidos.
   401:

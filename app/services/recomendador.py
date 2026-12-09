@@ -14,9 +14,11 @@ O tempo vem do perfil (perfil_usuario.tempo, escolhido no cadastro). Quando o co
 a pessoa trocou a faixa na sub-trilha: o perfil é atualizado e o trigger guarda o valor anterior em
 historico_perfil. Assim a mesma conta recebe as mesmas tarefas em qualquer aparelho.
 
-O nível vem do modelo de nível (nivel_estimado.py), recalculado em cada chamada a partir do nivelamento e
-do que a pessoa fez com as tarefas. As chamadas que gravam também guardam a estimativa em estimativa_nivel.
-Quando o nível muda, as tarefas ainda não começadas da sub-trilha vencem e dão lugar a outras.
+O nível é o nível em uso (nivel_estimado.py). O modelo de nível é recalculado em cada chamada a partir do
+nivelamento e do que a pessoa fez com as tarefas; quando ele dá outro nível, a pessoa recebe a sugestão de
+mudar e decide (responder_mudanca). As chamadas que gravam também guardam a estimativa em estimativa_nivel.
+Quando o nível em uso muda, as tarefas ainda não começadas da sub-trilha vencem e dão lugar a outras.
+Toda resposta traz o nível em uso e as sugestões pendentes (nivel_estimado.resumo).
 """
 import json
 from dataclasses import dataclass, field
@@ -354,6 +356,13 @@ def habilidades_da(competencia_id):
         Habilidade.competencia_id == competencia_id).order_by(Habilidade.ordem)).all()
 
 
+def preencher_com_nivel(usuario_id, habilidade, tempo, nivel, estimativa, forcado, nova_rodada=False):
+    """A sub-trilha com o nível em uso e as sugestões pendentes: uma ação pode ter feito o modelo sugerir
+    outro nível, e a pessoa decide sem outra chamada."""
+    return {**preencher(usuario_id, habilidade, tempo, nivel, estimativa.chances, nova_rodada),
+            **nivel_estimado.resumo(estimativa, forcado)}
+
+
 def preencher_competencia(usuario_id, competencia_id, tempo, forcado, gatilho):
     nivel, estimativa = nivel_em_uso(usuario_id, competencia_id, forcado, gatilho)
     subs = [preencher(usuario_id, h, tempo, nivel, estimativa.chances) for h in habilidades_da(competencia_id)]
@@ -370,18 +379,43 @@ def selecionar_tarefas(usuario_id, competencia_id, nivel_usuario=None, *, tempo=
     return preencher_competencia(usuario_id, competencia_id, tempo, forcado, 'abertura')
 
 
-@gravar
-def responder_retorno(usuario_id, competencia_id, dados, situacao):
-    """Resposta à sugestão de recomeçar um nível abaixo depois de uma ausência; devolve as tarefas."""
+def ler_aceitar(dados):
     aceitar = dados.get('aceitar')
     if type(aceitar) is not bool:
         raise DadosInvalidos('Envie aceitar: true ou false.')
+    return aceitar
+
+
+@gravar
+def responder_retorno(usuario_id, competencia_id, dados, situacao):
+    """Resposta à sugestão de recomeçar um nível abaixo depois de uma ausência; devolve as tarefas."""
+    aceitar = ler_aceitar(dados)
     exigir_competencia(usuario_id, competencia_id)
     tempo, forcado = resolver_tempo(usuario_id, situacao)
     estimativa = nivel_estimado.estimar(usuario_id, competencia_id)
     if estimativa.sugestao_retorno is None:
         raise Conflito('Não há sugestão de volta para responder.')
     nivel_estimado.responder_volta(usuario_id, competencia_id, aceitar, estimativa)
+    return preencher_competencia(usuario_id, competencia_id, tempo, forcado, None)
+
+
+@gravar
+def responder_mudanca(usuario_id, competencia_id, dados, situacao):
+    """Resposta à sugestão do modelo de mudar de nível: aceitar passa ao nível sugerido (as tarefas ainda não
+    começadas são trocadas); recusar mantém o nível. `para`, opcional, é o nível que a pessoa viu: se a
+    sugestão mudou desde então, nada é gravado. Devolve as tarefas."""
+    aceitar = ler_aceitar(dados)
+    para = dados.get('para')
+    if para is not None and inteiro(para, 'para') > 4:
+        raise DadosInvalidos('para deve ser de 1 a 4.')
+    exigir_competencia(usuario_id, competencia_id)
+    tempo, forcado = resolver_tempo(usuario_id, situacao)
+    estimativa = nivel_estimado.estimar(usuario_id, competencia_id)
+    if estimativa.sugestao_mudanca is None:
+        raise Conflito('Não há sugestão de mudança de nível para responder.')
+    if para is not None and para != estimativa.sugestao_mudanca:
+        raise Conflito('A sugestão de nível mudou. Abra a trilha de novo para ver a atual.')
+    nivel_estimado.responder_mudanca(usuario_id, competencia_id, aceitar, estimativa)
     return preencher_competencia(usuario_id, competencia_id, tempo, forcado, None)
 
 
@@ -500,7 +534,7 @@ def decidir(usuario_id, recomendacao_id, dados, situacao):
     # repetir a mesma decisão não é outra interação: só recalcula
     nivel, estimativa = nivel_em_uso(usuario_id, habilidade.competencia_id, forcado,
                                      GATILHO_DA_DECISAO[status] if mudou else None)
-    return preencher(usuario_id, habilidade, tempo, nivel, estimativa.chances)
+    return preencher_com_nivel(usuario_id, habilidade, tempo, nivel, estimativa, forcado)
 
 
 @gravar
@@ -510,7 +544,7 @@ def refazer(usuario_id, habilidade_id, situacao):
     if not historico(usuario_id, habilidade_id):
         raise Conflito('Esta sub-trilha ainda não tem tarefas.')
     nivel, estimativa = nivel_em_uso(usuario_id, habilidade.competencia_id, forcado, 'refazer')
-    return preencher(usuario_id, habilidade, tempo, nivel, estimativa.chances, nova_rodada=True)
+    return preencher_com_nivel(usuario_id, habilidade, tempo, nivel, estimativa, forcado, nova_rodada=True)
 
 
 @gravar
@@ -527,4 +561,4 @@ def desfazer_refazer(usuario_id, habilidade_id, situacao):
         r.status, r.data_decisao = 'cancelada', agora()
     db.session.flush()
     nivel, estimativa = nivel_em_uso(usuario_id, habilidade.competencia_id, forcado, 'desfazer')
-    return preencher(usuario_id, habilidade, tempo, nivel, estimativa.chances)
+    return preencher_com_nivel(usuario_id, habilidade, tempo, nivel, estimativa, forcado)

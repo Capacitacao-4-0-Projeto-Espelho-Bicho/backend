@@ -20,6 +20,12 @@ from app.models import (
 from app.services import nivel_estimado, recomendador as servico
 
 RAIZ = Path(__file__).resolve().parents[1]
+# As respostas de uma sub-trilha também trazem o nível em uso e as sugestões (nivel_estimado.resumo).
+CAMPOS_DO_NIVEL = ('nivel_atual', 'sugestao_retorno', 'sugestao_mudanca')
+
+
+def so_subtrilha(resposta):
+    return {k: v for k, v in resposta.items() if k not in CAMPOS_DO_NIVEL}
 
 
 class RankingTest(unittest.TestCase):
@@ -373,7 +379,7 @@ class RecomendacoesTest(unittest.TestCase):
         self.assertEqual((t['ordem'], t['status'], t['nivel'], t['tempo']), (1, 'gerada', 2, 2))
         lido = self.consultar()
         self.assertFalse(lido['desatualizada'])
-        self.assertEqual(next(h for h in lido['habilidades'] if h['habilidade_id'] == 13), r)
+        self.assertEqual(next(h for h in lido['habilidades'] if h['habilidade_id'] == 13), so_subtrilha(r))
         self.assertEqual(self.tempo_no_perfil(), 'mais_45_min')
         self.assertEqual(self.historico_perfil(), [])
 

@@ -7,7 +7,8 @@ description: >-
   disponível. As ofertas ficam salvas por usuário, habilidade, rodada e posição.
   Repetir a chamada no mesmo contexto devolve as ofertas salvas. Quando faltam
   atividades do nível, a habilidade pode retornar uma lista menor ou vazia.
-  O nível das tarefas é o nível em uso (`nivel_atual`, do modelo de nível), recalculado nesta chamada;
+  O nível das tarefas é o nível em uso (`nivel_atual`). O modelo de nível é recalculado nesta chamada;
+  quando ele dá outro nível, `sugestao_mudanca` sugere mudar, com o motivo (ver /nivel/mudanca), e
   `sugestao_retorno` sugere recomeçar um nível abaixo depois de uma ausência (ver /nivel/retorno).
 consumes:
 - application/json
