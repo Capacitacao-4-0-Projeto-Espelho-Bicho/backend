@@ -6,7 +6,6 @@ Modelo de nível `nivel_rf_v1`, branch `feat/nivel-escolha`, 09/12/2026. Os deta
 ## O que faz
 
 Estima o nível real da pessoa (1 a 4) em cada competência, a partir do nivelamento e do que ela faz com as tarefas.
-Substitui o modelo de 07/12, que dava a chance de concluir cada tarefa.
 
 ## Quando roda
 
@@ -34,10 +33,10 @@ no protótipo, em `random-forest-capacitacao-main/dados/entradas_modelo_nivel.cs
 ## Como o nível muda
 
 - O **nível em uso** escolhe as tarefas. É o do nivelamento, ou o do modelo quando a pessoa aceita a sugestão.
-- Quando o modelo dá outro nível, o app mostra uma janela com o motivo, e a pessoa escolhe entre mudar e continuar.
+- Quando o modelo dá outro nível, o app mostra uma janela, e a pessoa escolhe entre mudar e continuar.
   A janela só aparece depois de 3 tarefas concluídas, recusadas ou puladas desde a última definição do nível.
-- O motivo vem do grupo de entradas que mais explica a mudança. Exemplo: "Você recusou ou pulou três tarefas nos
-  últimos 14 dias."
+- A janela mostra uma frase geral, sem apontar a causa: "De acordo com o seu histórico, o nível 2 parece combinar mais
+  com você agora." Só o número do nível muda.
 - Um novo nivelamento troca o nível sem perguntar.
 - Depois de 14 dias sem acesso, o app só **sugere** recomeçar um nível abaixo.
 
@@ -55,4 +54,4 @@ no protótipo, em `random-forest-capacitacao-main/dados/entradas_modelo_nivel.cs
 - Não há dados reais com o nível real, então o modelo ainda não foi testado com pessoas de verdade.
 - A calibração erra até 23 pontos em algumas faixas de chance; a meta era 5.
 - Notas baixas em tarefas concluídas não baixam o nível.
-- Os valores de 14 dias, 3 tarefas e do motivo são provisórios; a equipe ainda não os confirmou.
+- Os valores de 14 dias e 3 tarefas são provisórios; a equipe ainda não os confirmou.

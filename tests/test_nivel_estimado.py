@@ -1,4 +1,4 @@
-"""Nível em uso e sugestões do modelo de nível (nivel_rf_v1): avaliador, entradas, motivo e o fluxo pela API."""
+"""Nível em uso e sugestões do modelo de nível (nivel_rf_v1): avaliador, entradas e o fluxo pela API."""
 import os
 import unittest
 from datetime import datetime, timedelta
@@ -14,7 +14,7 @@ from app.models import (
     Atividade, AtividadeAlternativa, AtividadeQuestao, AvaliacaoUsuario, EstimativaNivel, EventoUsuario, Execucao,
     ExecucaoQuestao, FeedbackAtividade, ProgressoUsuario, Recomendacao, RespostaAtividade, User, UsuarioCompetencia,
 )
-from app.services import nivel_entradas, nivel_estimado, nivel_motivo, recomendador
+from app.services import nivel_entradas, nivel_estimado, recomendador
 
 RAIZ = Path(__file__).resolve().parents[1]
 
@@ -83,63 +83,6 @@ class ModeloFixo:
 
     def estimar(self, entradas):
         return self.nivel, [1.0 if n <= self.nivel else 0.0 for n in (1, 2, 3, 4)]
-
-
-class ModeloDeUmaEntrada:
-    """Chances que só dependem de uma entrada: P(nível >= 3) = inicio + passo * valor."""
-    versao = 'teste_uma_entrada'
-
-    def __init__(self, campo, inicio, passo):
-        self.campo, self.inicio, self.passo = campo, inicio, passo
-
-    def estimar(self, entradas):
-        p3 = min(max(self.inicio + self.passo * (entradas[self.campo] or 0), 0.0), 1.0)
-        chances = [1.0, 1.0, p3, 0.0]
-        return max(n for n, c in zip((1, 2, 3, 4), chances) if c >= 0.7), chances
-
-
-class MotivoTest(unittest.TestCase):
-    BASE = {**REFERENCIAS[0][0], 'desistencias_14d': 0, 'taxa_conclusao_recente': 0.8, 'pontuacao_media_recente': 60.0}
-
-    def test_descida_por_desistencias(self):
-        modelo = ModeloDeUmaEntrada('desistencias_14d', 0.95, -0.15)
-        agora = {**self.BASE, 'desistencias_14d': 3}
-        self.assertEqual(modelo.estimar(agora)[0], 2)
-        self.assertEqual(nivel_motivo.motivo(modelo, agora, self.BASE, 3, 2),
-                         'Você recusou ou pulou três tarefas nos últimos 14 dias.')
-
-    def test_subida_por_nota(self):
-        modelo = ModeloDeUmaEntrada('pontuacao_media_recente', 0.0, 0.01)
-        agora = {**self.BASE, 'pontuacao_media_recente': 92.4}
-        self.assertEqual(modelo.estimar(agora)[0], 3)
-        self.assertEqual(nivel_motivo.motivo(modelo, agora, self.BASE, 2, 3),
-                         'Sua nota média nas últimas tarefas concluídas foi 92%.')
-
-    def test_conclusoes_recentes(self):
-        modelo = ModeloDeUmaEntrada('taxa_conclusao_recente', 0.0, 1.0)
-        agora = {**self.BASE, 'vistas_anteriores': 9, 'taxa_conclusao_recente': 0.2}
-        self.assertEqual(nivel_motivo.motivo(modelo, agora, self.BASE, 3, 2),
-                         'Das últimas 5 tarefas que você abriu, concluiu uma.')
-        agora = {**agora, 'taxa_conclusao_recente': 0.0}
-        self.assertEqual(nivel_motivo.motivo(modelo, agora, self.BASE, 3, 2),
-                         'Das últimas 5 tarefas que você abriu, não concluiu nenhuma.')
-
-    def test_mudanca_contra_a_direcao_nao_vira_motivo(self):
-        # a nota subiu e o modelo (ao contrário) desceu: a frase da nota não explicaria a descida
-        modelo = ModeloDeUmaEntrada('pontuacao_media_recente', 1.6, -0.01)
-        agora = {**self.BASE, 'pontuacao_media_recente': 95.0}
-        self.assertEqual(modelo.estimar(agora)[0], 2)
-        self.assertEqual(nivel_motivo.motivo(modelo, agora, self.BASE, 3, 2), nivel_motivo.frase_geral(2))
-
-    def test_sem_efeito_vale_a_frase_geral(self):
-        agora = {**self.BASE, 'desistencias_14d': 4}
-        self.assertEqual(nivel_motivo.motivo(ModeloFixo(2), agora, self.BASE, 3, 2),
-                         'Pelas suas últimas tarefas, o nível 2 parece combinar mais com você agora.')
-
-    def test_sem_historico_tem_todas_as_entradas(self):
-        vazio = nivel_motivo.sem_historico(REFERENCIAS[0][0])
-        self.assertEqual(vazio, {**REFERENCIAS[1][0], 'nivel_inicial': 3})
-        self.assertEqual(nivel_estimado.modelo().estimar(vazio)[0], 3)
 
 
 @unittest.skipUnless(os.getenv('TEST_DATABASE_URL'), 'Requer PostgreSQL descartável')
@@ -333,7 +276,7 @@ class NivelEstimadoTest(unittest.TestCase):
             sub = self.recusar_dificil()
             self.assertEqual(sub['sugestao_mudanca'], {
                 'nivel': {'id': 2, 'nome': 'Básico'}, 'direcao': 'descer',
-                'motivo': 'Pelas suas últimas tarefas, o nível 2 parece combinar mais com você agora.'})
+                'motivo': 'De acordo com o seu histórico, o nível 2 parece combinar mais com você agora.'})
             self.chamar('POST', 'competencias/3/nivel/mudanca', {'aceitar': 'sim'}, status=400)
             self.responder_mudanca(True, status=400, para=0)
             self.responder_mudanca(True, status=409, para=1)  # a pessoa viu outra sugestão
