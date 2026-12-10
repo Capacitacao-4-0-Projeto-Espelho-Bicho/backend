@@ -3,7 +3,7 @@ tags:
 summary: Consultar competências escolhidas
 description: Retorna somente as competências ativas do usuário do JWT, na ordem salva na seleção, com
   status pendente, em_andamento ou concluida. Sem tentativa, ou após cancelamento,
-  retorna pendente e avaliacao_id nulo. Quando concluída, inclui o nível obtido. Retorna
+  retorna pendente e avaliacao_id nulo. Quando concluída, inclui o nível obtido. `nivel_atual` é o nível em uso (modelo de nível). Retorna
   [] quando não há escolhas. Não aceita consultar seleções de outras pessoas.
 produces:
 - application/json
@@ -48,3 +48,54 @@ responses:
                 properties:
                   id: *id001
                   nome: *id002
+          nivel_atual:
+            type: object
+            description: >-
+              Nível em uso, o que o app mostra e usa para escolher as tarefas. Só muda por escolha da
+              pessoa: o nivelamento (`nivelamento.nivel`) o define, e uma sugestão aceita (`sugestao_mudanca`
+              ou `sugestao_retorno`) o troca. `origem` é `modelo` (é o nível do modelo de nível), `mantido`
+              (é outro: a pessoa continuou no nível, aceitou a volta, ou a sugestão ainda não foi feita) ou
+              `teste` (nível forçado em desenvolvimento). `chance_pelo_menos` traz P(nível >= 1..4) do
+              modelo, recalculado a cada interação; o nível do modelo é o mais alto com 70% ou mais.
+            properties:
+              id: *id001
+              nome: *id002
+              origem:
+                type: string
+                enum: [modelo, mantido, teste]
+              chance_pelo_menos:
+                type: array
+                items:
+                  type: number
+          sugestao_retorno:
+            type: object
+            x-nullable: true
+            description: >-
+              Depois de 14 dias ou mais sem nada na competência, sugere recomeçar um nível abaixo.
+              Responda em POST /api/usuarios/me/competencias/{id}/nivel/retorno.
+            properties:
+              nivel:
+                type: object
+                properties:
+                  id: *id001
+                  nome: *id002
+          sugestao_mudanca:
+            type: object
+            x-nullable: true
+            description: >-
+              O modelo de nível dá outro nível e sugere mudar. Aparece depois de 3 tarefas concluídas,
+              recusadas ou puladas desde que o nível foi definido (nivelamento ou resposta a uma
+              sugestão), e não junto com `sugestao_retorno`. `direcao` é `descer` ou `subir`; `motivo` é
+              uma frase curta com o que mais pesou. Responda em
+              POST /api/usuarios/me/competencias/{id}/nivel/mudanca.
+            properties:
+              nivel:
+                type: object
+                properties:
+                  id: *id001
+                  nome: *id002
+              direcao:
+                type: string
+                enum: [descer, subir]
+              motivo:
+                type: string

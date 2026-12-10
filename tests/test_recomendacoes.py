@@ -5,6 +5,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
+from unittest import mock
 
 from flask_jwt_extended import create_access_token
 import sqlalchemy as sa
@@ -16,9 +17,15 @@ from app.models import (
     FeedbackAtividade, HistoricoPerfil, PerfilUsuario, ProgressoUsuario, Recomendacao, RespostaAtividade, User,
     UsuarioCompetencia,
 )
-from app.services import recomendador as servico
+from app.services import nivel_estimado, recomendador as servico
 
 RAIZ = Path(__file__).resolve().parents[1]
+# As respostas de uma sub-trilha também trazem o nível em uso e as sugestões (nivel_estimado.resumo).
+CAMPOS_DO_NIVEL = ('nivel_atual', 'sugestao_retorno', 'sugestao_mudanca')
+
+
+def so_subtrilha(resposta):
+    return {k: v for k, v in resposta.items() if k not in CAMPOS_DO_NIVEL}
 
 
 class RankingTest(unittest.TestCase):
@@ -41,6 +48,16 @@ class RankingTest(unittest.TestCase):
         self.assertEqual(servico.ranquear(11, 9, 0), servico.ranquear(11, 4, 1))
 
 
+class ModeloDoNivelamento:
+    """No lugar do modelo de nível: o nível é o do nivelamento (ou 1), como antes do modelo. Estes testes
+    tratam das vagas, recusas e rodadas; o modelo de verdade é testado em test_nivel_estimado.py."""
+    versao = 'teste_nivelamento'
+
+    def estimar(self, dados):
+        nivel = dados['nivel_inicial'] or 1
+        return nivel, [1.0 if n <= nivel else 0.0 for n in (1, 2, 3, 4)]
+
+
 @unittest.skipUnless(os.getenv('TEST_DATABASE_URL'), 'Requer PostgreSQL descartável')
 class RecomendacoesTest(unittest.TestCase):
     @classmethod
@@ -48,6 +65,12 @@ class RecomendacoesTest(unittest.TestCase):
         cls.app = create_app({'TESTING': True, 'DEBUG': False,
                               'SQLALCHEMY_DATABASE_URI': os.environ['TEST_DATABASE_URL'],
                               'JWT_SECRET_KEY': 'chave-exclusiva-de-testes-com-mais-de-32-caracteres'})
+        cls.modelo = mock.patch.object(nivel_estimado, 'modelo', return_value=ModeloDoNivelamento())
+        cls.modelo.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.modelo.stop()
 
     def setUp(self):
         self.ctx = self.app.app_context(); self.ctx.push()
@@ -356,7 +379,7 @@ class RecomendacoesTest(unittest.TestCase):
         self.assertEqual((t['ordem'], t['status'], t['nivel'], t['tempo']), (1, 'gerada', 2, 2))
         lido = self.consultar()
         self.assertFalse(lido['desatualizada'])
-        self.assertEqual(next(h for h in lido['habilidades'] if h['habilidade_id'] == 13), r)
+        self.assertEqual(next(h for h in lido['habilidades'] if h['habilidade_id'] == 13), so_subtrilha(r))
         self.assertEqual(self.tempo_no_perfil(), 'mais_45_min')
         self.assertEqual(self.historico_perfil(), [])
 

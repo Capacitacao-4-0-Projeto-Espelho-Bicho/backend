@@ -6,13 +6,198 @@ trilha → sub-trilha → tarefa em `trilhas.md` (os dois ficam na branch `feat/
 de `release` e não os tem). Aqui, **tarefa** é a tarefa da sub-trilha, que no back-end se chama
 **atividade** (`/api/atividades`). Não confunda com `POST /api/tarefas`, que são as questões do nivelamento.
 
+**Comece pela seção 0: a direção mudou em 07/12/2026, e a parte fora do app já está construída (0.2).**
+
 Estado em 01/12/2026: o experimento foi feito e validado com **resultados simulados**. **Nada está
 ligado ao app nem ao back-end.** Experimento no commit `bab7771`, branch `worktree-tarefas-rf`
 (pasta `ml/tarefas_rf/`). Back-end conferido no commit `16bbbcd`.
 
+## 0. Direção atual: chance por nível (07/12/2026). Leia primeiro
+
+**Onde este documento divergir desta seção, vale esta seção.** O resto descreve o experimento de 01 a 03/12 (escolher a
+tarefa por nível e tempo). A seção 4 (catálogo) e a 8 (armadilhas) continuam úteis.
+
+### 0.1 O que está decidido e o que é só proposta
+
+**Decidido pela equipe** (informado pelo usuário em 07/12/2026):
+
+- O random forest estima, para **cada nível de 1 a 4**, a chance de a pessoa concluir a atividade no prazo.
+- O app recomenda o **nível mais difícil com chance igual ou acima de um limiar**.
+- **O histórico da pessoa vai influenciar o nível, como entrada do random forest recomendador.** Vale quando o recomendador
+  for ligado ao app; hoje o nível ainda vem do nivelamento (e desce nas recusas por dificuldade).
+- Isto substitui "a tarefa recomendada tem o nível da pessoa" e "só o tempo personaliza" (seção 1). Ambiente, recursos e
+  interlocutores continuam fora. Criatividade continua sendo o primeiro caso.
+
+**Padrões usados na construção** (escolhidos pelo usuário em 07/12/2026; a equipe ainda não confirmou).
+
+| Tema | Padrão |
+|---|---|
+| Prazo | 7 dias a partir da abertura da tarefa |
+| Recusada ou pulada | conta como não concluída (0) |
+| Limiar | **70%**, configurável (a proposta era 60%; ver o aviso em 0.2) |
+| Nenhum nível atinge o limiar | nível 1, marcado como "precisa de apoio" |
+| Histórico | a competência inteira (por habilidade ficaria quase vazio: 3 vagas por rodada) |
+| Nível oficial (`progresso_usuario`) | não muda; o nível do modelo vale por oferta (`nivel_usado`) |
+| Chances simuladas, nas tarefas abertas | no nível da pessoa ~75%, um acima ~45%, um abaixo ~90% (inventadas) |
+
+### 0.2 Estado em 07/12/2026: fora do app está pronto; no app, nada
+
+- **Construído** em `../random-forest-capacitacao-main/` (fora deste repositório, sem git; scikit-learn 1.6.1):
+  `caracteristicas.py` (definição única das entradas e do rótulo), `simular.py`, `random_forest.py` (`treinar`, `recomendar`),
+  `verificar.py` (critérios 1 a 6) e `verificar_sql.py` (7). O README de lá tem os números.
+- `../entradas_random_forest.sql` (fora do git) calcula as 15 entradas e confere com o Python num Postgres descartável.
+- **A API não usa modelo nenhum:** `app/services/recomendador.py` escolhe por consulta SQL (`catalogo_sql_v1`, `nota = 0`).
+  O trecho abaixo que diz que a API consulta `ranking.json` está desatualizado. A API HTTP não expõe o histórico.
+- **Critérios:** 1, 2, 3, 5 e 7 passam. O 4 passa na distância fechada (76% a 78%), mas o erro de calibração por faixa chega a
+  7,4 pontos em pessoas novas e 8,0 no teste combinado (meta ~5; o previsor perfeito tem 5,7 e 6,7 nos mesmos testes).
+- **Aviso sobre o limiar:** com 70%, 35,9% dos perfis ficam abaixo do nivelamento, 54,7% iguais, **0,1% acima** e 9,3% sem
+  nível. Com 60%: 14,7%, 71,1%, 12,5% e 1,8%. Não é só o limiar: com as chances verdadeiras da simulação, 14,6% subiriam com
+  70%. O modelo quase não passa de 70% um nível acima. Decisão em aberto: baixar o limiar ou testar uma entrada de desempenho
+  relativo ao nível.
+- **Diferenças em relação ao plano:** calibração isotônica depois da floresta (sem ela o erro por faixa chegava a 12 pontos);
+  na simulação, concluir dias depois registra um acesso nesse dia, e a política adaptativa conta a tarefa pendente como não
+  concluída até ela ser concluída.
+
+### 0.3 Entradas do modelo (15)
+
+| Entrada | Definição (vazio quando) | De onde vem no banco |
+|---|---|---|
+| `nivel_inicial` | nível do nivelamento, 1 a 4 (sem nivelamento) | `avaliacao_usuario.nivel_id`, `nivelamento` concluído. Não use `recomendacao.nivel_usado` |
+| `dificuldade` | nível candidato; é o que varia de 1 a 4 | `atividade.dificuldade` |
+| `duracao_prevista_min` | duração da atividade que seria oferecida naquele nível | `atividade.duracao_min` |
+| `tempo_disponivel_min` | 15, 30 ou 60 no momento da decisão (sem perfil: 30) | `perfil_usuario.tempo` e `historico_perfil`: `ate_15_min`=15, `15_a_45_min`=30, `mais_45_min`=60 |
+| `vistas_anteriores` | tarefas vistas | eventos `oferta_visualizada` ou `etapa_iniciada` com `recomendacao_id`; concluída conta como vista |
+| `concluidas_anteriores` | tarefas concluídas | `execucao.status = 'concluida'` |
+| `tempo_medio_anterior_min` | média das concluídas (sem histórico) | `execucao.data_conclusao - data_inicio` (0 = o app não enviou) |
+| `pontuacao_media_anterior_pct` | média das concluídas (sem histórico) | `execucao.percentual_pontuacao` |
+| `dias_com_acesso_7d` | dias com acesso nos 7 dias antes de hoje | evento `trilha_aberta` da pessoa, qualquer competência |
+| `dias_desde_ultimo_acesso` | desde o dia de acesso anterior (primeiro acesso) | idem |
+| `taxa_conclusao_anterior` | concluídas / vistas (nenhuma vista) | derivada |
+| `ultimo_nivel_concluido` | nível da última concluída (nenhuma) | `execucao` → `atividade.dificuldade` |
+| `desistencias_14d` | recusas e puladas nos 14 dias anteriores | `recomendacao.status` `recusada`/`pulada`, `data_decisao` |
+| `dif_nivel` | `dificuldade - nivel_inicial` (sem nivelamento) | derivada |
+| `folga_tempo_min` | `tempo_disponivel_min - duracao_prevista_min` | derivada |
+
+Fora do treino até o app coletar: `dificuldade_percebida_media` (1 a 5; o gerador já cria a coluna). Ficam de fora os índices
+calculados de motivação e capacidade e a resposta a notificações (não existem notificações).
+
+### 0.4 Definições (iguais para dado sintético e real)
+
+- **Momento da decisão:** quando a pessoa abre o cartão da tarefa. Só contam eventos estritamente anteriores.
+- **Histórico:** a competência inteira, não a habilidade (proposta, 0.1).
+- **Os acessos excluem o dia da decisão.** A pessoa está no app; senão "dias desde o último acesso" seria sempre 0.
+- **Rótulo `concluiu_no_prazo`:** 1 = vista e concluída em até 7 dias; 0 = vista e 7 dias sem conclusão (inclui recusada e
+  pulada); vazio = nunca vista, ou cancelada pelo sistema.
+- **Treine só com linhas cuja janela já fechou** (decisão há mais de 7 dias), inclusive as concluídas. Senão as recentes
+  entram só como 1.
+
+### 0.5 Gerador do dataset sintético (`simular.py`, feito)
+
+Simule cada pessoa dia a dia, com data e hora, grave os eventos e **calcule as entradas a partir deles** (uma função em
+`caracteristicas.py`). Não sorteie colunas soltas: elas se contradizem. Os valores abaixo são suposições; deixe-os no topo
+do arquivo, como em `ml/tarefas_rf/nucleo.py`.
+
+**Pessoas** (1.000, por 120 dias, semente fixa, competência 3):
+
+- Nivelamento uniforme de 1 a 4; 10% sem nivelamento (`nivel_inicial` vazio; o app oferece como nível 1).
+- Capacidade (oculta) = nivelamento + Normal(0; 0,6), entre 0,5 e 4,5; +0,05 a cada conclusão em nível >= capacidade.
+- Motivação (oculta): `base ~ Normal(0; 1)`; a cada dia `m = base + 0,9 * (m_anterior - base) + Normal(0; 0,2)`;
+  25% das pessoas passam 14 a 42 dias seguidos com `m - 1,5`.
+- Tempo livre: 15 (35%), 30 (40%), 60 (25%); a cada dia de acesso, 2% de chance de sortear de novo.
+
+**Cada dia:**
+
+1. Acessa com chance `sigmoid(-1 + 1,2 * m)`.
+2. No acesso, abre 0 (30%), 1 (50%) ou 2 (20%) tarefas, uma depois da outra.
+3. Habilidade da competência ao acaso; nível pela política abaixo; entre as tarefas do nível, prefira as não vistas. Catálogo:
+   copie `app/data/criatividade/tarefas.json` para `dados/` do protótipo (60 tarefas, 2 ou 3 por habilidade e nível). Faixas
+   1, 2, 3 = 10, 25, 45 min.
+4. `p = sigmoid(0,65 + 1,3 * (capacidade - nivel) + 0,6 * m - 0,65 * max(0, duracao - tempo_livre) / 15)`. Grave como
+   `p_verdadeira`.
+5. Se concluir: 85% no mesmo dia, 15% de 1 a 6 dias depois; tempo = duração x Uniforme(0,6; 1,6); pontuação =
+   Normal(65 + 15 * (capacidade - nivel); 12), entre 0 e 100, arredondada aos pontos da tarefa (9 ou 12); dificuldade
+   percebida = arredondar(3 + 1,2 * (nivel - capacidade) + Normal(0; 0,6)), de 1 a 5, respondida em 80% das vezes.
+6. Se não concluir: recusa "dificil" com chance `min(0,6; 0,05 + 0,3 * max(0, nivel - capacidade))`; senão recusa "tempo"
+   (0,4 se não couber no tempo, 0,05 se couber); senão pula (0,1); senão fica aberta.
+
+**Política de nível** (sorteada uma vez por pessoa). O histórico de conclusões significa coisas diferentes conforme os níveis
+que a pessoa recebeu, por isso as três:
+
+- 40% nível ao acaso de 1 a 4;
+- 30% nível do nivelamento (o app de hoje);
+- 30% adaptativa: começa no nivelamento, sobe um após concluir, desce um após não concluir.
+
+Não imite as falhas de coleta atuais (0.8); só o vazio legítimo (sem nivelamento, sem histórico).
+
+**Saída:** `dados/ofertas_simuladas.jsonl`, uma linha por tarefa aberta, com `usuario_id`, `oferta_id`, data, as 15 entradas,
+`dificuldade_percebida_media`, `concluiu_no_prazo`, `p_verdadeira` (só para avaliar) e `origem: "simulado"`. Grave também o
+registro de eventos (usado no critério 7).
+
+Medido com o gerador pronto: 32.329 linhas rotuladas, 2,3 dias com acesso por semana, conclusão nas tarefas que cabem no tempo de 74% no nível, 48% um acima e 90% um abaixo. A
+fórmula com `m = 0` dá 66% no nível; nas linhas é maior porque quem abre tarefa tende a estar mais motivado.
+
+### 0.6 Modelo (`random_forest.py`)
+
+- `ENTRADAS` = as 15. Pipeline: mediana com indicadores + `RandomForestClassifier` (180 árvores, folha mínima 18), seguido de
+  calibração isotônica ajustada com previsões fora da amostra, separadas por pessoa.
+- `monotonic_cst = -1` em `dificuldade` e `dif_nivel`. O vetor tem o tamanho das colunas **depois** do imputador (15 + número
+  de indicadores); só com 15 dá `ValueError` (testado na 1.6.1). Para a mesma duração, a chance não sobe com o nível. Um
+  nível mais difícil com tarefa mais curta pode ter chance maior, e está certo.
+- Comando `recomendar`: recebe as entradas da pessoa e a duração por nível, calcula `dif_nivel` e `folga_tempo_min`, devolve
+  as 4 chances e o nível mais difícil >= limiar (0.1).
+- **Valide o que pode ficar vazio.** O imputador aceita qualquer campo vazio sem erro (um perfil todo vazio ainda recebe
+  chances). Vazio só vale nos casos marcados em 0.3.
+- Atualize o `README.md` do protótipo.
+
+### 0.7 Critérios de aceite
+
+1. Mesma semente gera o mesmo arquivo.
+2. Sem vazamento: apagar os eventos posteriores à decisão não muda as entradas; nenhum traço oculto está em `ENTRADAS`.
+3. Com `|nivel - capacidade| <= 0,25` e tarefa que cabe, conclusão de 70 a 80%; cai quando o nível sobe.
+4. Testar em pessoas não vistas e em datas posteriores. Comparar o Brier de (a) média constante, (b) modelo e (c)
+   `p_verdadeira`, o melhor possível. Meta (ainda não testada): o modelo fecha ao menos metade da distância de (a) a (c) e a
+   chance prevista difere da observada em até ~5 pontos. Se não bater, investigue antes de mudar a meta.
+5. Perfis montados à mão: uma sequência de acertos não baixa o nível; recusas repetidas não sobem; três semanas fora não sobe.
+6. Relatar, para limiares de 50, 60 e 70%: parcela abaixo, igual e acima do nivelamento, e sem nenhum nível aprovado.
+7. Paridade: carregar algumas pessoas simuladas num Postgres descartável; o SQL devolve as mesmas entradas e rótulos que o
+   gerador.
+
+**Próximo trabalho:** a equipe confirmar os padrões de 0.1 e decidir o limiar (0.2) → só então ligar no app (0.8).
+
+### 0.8 Ligar no app (não feito)
+
+- A API grava de uma vez as vagas de todas as habilidades (`selecionar_tarefas`). O nível deve ser escolhido quando a pessoa
+  abre o cartão.
+- `planejar` cancela a tarefa aberta cujo `nivel_usado` difere do nível do nivelamento ajustado por recusas. Essa regra tem
+  de mudar, senão a escolha do modelo é desfeita na chamada seguinte.
+- Gravar a chance em `recomendacao.nota` e a regra em `regra_usada`.
+- Passa a ser preciso scikit-learn em produção: as entradas são por pessoa, então não dá para pré-calcular como em
+  `exportar.py`. Ver o consumo de memória na seção 6.3.
+- Com dados reais, oferecer 10 a 20% das tarefas num nível vizinho ao acaso e marcar em `regra_usada` (proposta). Sem isso o
+  modelo volta a não ver os outros níveis.
+- Falhas de coleta a corrigir no front: o evento de visualização não é reenviado se falhar e não sai quando o cartão abre
+  depois de uma recusa ou por um lembrete (`Home.jsx`); o tempo das práticas conta desde o início guardado no navegador, com
+  as pausas (`TarefaFluxo.jsx`); "quão difícil foi" não é perguntado nas tarefas recomendadas nem salvo.
+
+### 0.9 Cuidados
+
+- Dado sintético só repete as regras escritas acima: testa o sistema, não mostra que a recomendação ajuda, e não escolhe o
+  limiar. Nunca misture com dado real sem a coluna `origem`.
+- A chance mais alta não é a recomendação: o nível 1 quase sempre tem a maior chance.
+- O limiar decide se as pessoas sobem ou descem (números em 0.2).
+- A referência da equipe (uma resposta do ChatGPT) fala em atividade física. O domínio aqui é capacitação em competências;
+  não copie essa parte.
+- Para testar com banco sem Docker nem Postgres instalados: `pip install pgserver` num venv temporário, carregar
+  `db/init.sql`, fuso do banco em UTC, e apontar o app por `SQLALCHEMY_DATABASE_URI` sem `DATABASE_URL` no ambiente. Nunca
+  teste no banco do Neon ou do Render.
+
+---
+
 ## Estado atual: modelo e registro no back-end (01/12/2026)
 
-As seções seguintes são o estudo original; onde divergirem, vale esta.
+> **Histórico.** Ver a seção 0. A API já não usa `ranking.json` para escolher.
+
+As seções seguintes são o estudo original; onde divergirem desta, vale esta (e a seção 0 vale sobre todas).
 
 - **Onde está:** `ml/tarefas_rf/` (treino e export, `ml/requirements.txt`), `app/data/criatividade/` (tarefas e ranking
   exportados), `app/services/recomendador.py` (escolha e gravação), `app/routes/recomendacoes.py`.
@@ -52,9 +237,13 @@ recomendador.
 
 ## 1. Decisões já tomadas (usuário, 01/12/2026)
 
-- A tarefa recomendada tem o **nível da pessoa** (nível L), não L+1.
-- **Só o tempo** personaliza. Ambiente, recursos e interlocutores ficam de fora por enquanto.
-- Primeiro testar nas 60 tarefas de **Criatividade** (`tarefas_criatividade.csv`), antes de integrar.
+> **Parte substituída em 07/12/2026. Ver a seção 0 antes de seguir qualquer item abaixo.**
+
+- ~~A tarefa recomendada tem o **nível da pessoa** (nível L), não L+1.~~ Substituída: o modelo dá a chance em cada nível e o
+  app escolhe o mais difícil acima de um limiar.
+- ~~**Só o tempo** personaliza.~~ O histórico da pessoa vai influenciar o nível, alimentando o random forest. Ambiente,
+  recursos e interlocutores continuam de fora.
+- Primeiro testar nas 60 tarefas de **Criatividade** (`tarefas_criatividade.csv`), antes de integrar. Continua valendo.
 
 ## 2. Mapa de arquivos
 
@@ -117,6 +306,8 @@ desenvolver esta habilidade" (esse é o rótulo natural, ver seção 6.5).
 
 ## 5. O modelo novo
 
+> **Histórico (01/12).** É o modelo de `ml/tarefas_rf/`, que não é a base do plano atual (seção 0).
+
 ### 5.1 O que ele prevê
 A chance de **a pessoa concluir a tarefa e achá-la útil**, para cada par (pessoa, tarefa). Para recomendar, pontua as
 tarefas da sub-trilha e pega a de maior nota (`ranquear`). Ao contrário do modelo antigo, dá um ranking de verdade.
@@ -166,6 +357,8 @@ Acerto = parcela das 72 situações em que o modelo escolhe uma tarefa com a mel
 - Pessoas reais variam mais que a simulação: os 3.000 resultados (~500 sub-trilhas concluídas, 6 tarefas cada) são um mínimo.
 
 ## 6. Como aplicar no sistema real
+
+> **Histórico (01/12).** O rótulo, o momento das entradas e a regra de escolha mudaram; use a seção 0.
 
 ### 6.0 Ordem recomendada
 1. Carregar as tarefas no banco e resolver as faixas de tempo (6.1 e 6.2).
@@ -268,6 +461,8 @@ treinado depois só conhece o que a regra escolheu e não aprende nada sobre as 
 - Testes de rota com o banco descartável do back-end (`tests/`, `scripts/testar_banco_local.py`), com atividades carregadas do CSV.
 
 ## 7. Decisões em aberto
+
+> **Histórico (01/12).** As pendências atuais estão em 0.1.
 
 1. Faixas de tempo: alinhar cadastro, banco e formulário admin às do modelo, ou converter com perda (6.2).
 2. Sem nivelamento: exigir antes de recomendar, ou tornar `recomendacao.avaliacao_id` opcional (6.3).

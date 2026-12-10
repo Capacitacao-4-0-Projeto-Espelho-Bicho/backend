@@ -13,6 +13,12 @@ QUANTIDADE vagas (`ordem`) por `rodada`:
 O tempo vem do perfil (perfil_usuario.tempo, escolhido no cadastro). Quando o corpo traz `tempo`,
 a pessoa trocou a faixa na sub-trilha: o perfil é atualizado e o trigger guarda o valor anterior em
 historico_perfil. Assim a mesma conta recebe as mesmas tarefas em qualquer aparelho.
+
+O nível é o nível em uso (nivel_estimado.py). O modelo de nível é recalculado em cada chamada a partir do
+nivelamento e do que a pessoa fez com as tarefas; quando ele dá outro nível, a pessoa recebe a sugestão de
+mudar e decide (responder_mudanca). As chamadas que gravam também guardam a estimativa em estimativa_nivel.
+Quando o nível em uso muda, as tarefas ainda não começadas da sub-trilha vencem e dão lugar a outras.
+Toda resposta traz o nível em uso e as sugestões pendentes (nivel_estimado.resumo).
 """
 import json
 from dataclasses import dataclass, field
@@ -28,12 +34,13 @@ from app.models import (
     Atividade, AtividadeAlternativa, AtividadeQuestao, Execucao, ExecucaoQuestao, FeedbackAtividade,
     Habilidade, PerfilUsuario, ProgressoUsuario, Recomendacao, RespostaAtividade, UsuarioCompetencia,
 )
+from app.services import nivel_estimado
 from app.services.atividade_service import DadosInvalidos, inteiro
 from app.services.nivelamento_service import bloquear_usuario
 
 DADOS = Path(__file__).resolve().parent.parent / 'data' / 'criatividade'
 QUANTIDADE = 3
-REGRA_SELECAO = 'catalogo_sql_v1'
+REGRA_SELECAO = 'nivel_rf_v1'  # o nível vem do modelo; a tarefa, do catálogo (SQL abaixo)
 LIMITE_MINUTOS = {1: 15, 2: 45, 3: 60}
 # Os códigos do CSV de Criatividade usam uma ordem diferente do catálogo SQL.
 HABILIDADES_CRIATIVIDADE = {13: 1, 11: 2, 12: 3, 16: 4, 14: 5, 15: 6}
@@ -44,6 +51,7 @@ TEMPO_VALOR = {1: 'ate_15_min', 2: '15_a_30_min', 3: '30_a_60_min'}
 FAIXA_DO_PERFIL = {'ate_15_min': 1, '15_a_45_min': 2, 'mais_45_min': 3}
 PERFIL_DA_FAIXA = {faixa: valor for valor, faixa in FAIXA_DO_PERFIL.items()}
 MOTIVO_MAX = 500
+GATILHO_DA_DECISAO = {'em_andamento': 'inicio', 'concluida': 'conclusao', 'recusada': 'recusa', 'pulada': 'pulo'}
 DURACAO_MAX_SEG = 24 * 60 * 60
 
 
@@ -163,20 +171,21 @@ class Plano:
     ajustes: dict  # ordem -> (nível, tempo, motivos das recusas): a situação que a vaga deve ter
     vencidas: list = field(default_factory=list)  # tarefas abertas de outro nível ou tempo
     novas: dict = field(default_factory=dict)  # ordem -> id da atividade que entraria
+    chances: list = field(default_factory=list)  # P(nível >= 1..4) do modelo, para a nota da tarefa
 
     @property
     def desatualizado(self):
         return bool(self.vencidas or self.novas)
 
 
-def planejar(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=False):
+def planejar(usuario_id, habilidade, tempo, nivel, chances=(), nova_rodada=False):
     """Lê o histórico e escolhe as tarefas que faltam na rodada atual, sem gravar nada.
 
-    `nivel_usado` e `tempo_usado` são a situação usada para escolher a tarefa da vaga (nível e
-    faixa de tempo da pessoa, um a menos por recusa "dificil" ou "tempo" naquela vaga). Uma tarefa
-    aberta cuja situação não é mais a atual vence e dá lugar a outra."""
+    `nivel` é o nível em uso (nivel_em_uso). `nivel_usado` e `tempo_usado` são a situação usada para
+    escolher a tarefa da vaga: o nível, abaixo do mais baixo recusado como "dificil" naquela vaga (o
+    modelo pode já ter descido por causa da recusa; assim não desce duas vezes), e a faixa de tempo, uma
+    a menos por recusa "tempo". Uma tarefa aberta cuja situação não é mais a atual vence e dá lugar a outra."""
     progresso = db.session.get(ProgressoUsuario, (usuario_id, habilidade.competencia_id))
-    nivel = nivel_forcado or (progresso.nivel_atual if progresso else 1)
     linhas = historico(usuario_id, habilidade.id)
     if nova_rodada or not rodada_atual(linhas):
         rodada = max((r.rodada for r in linhas), default=0) + 1
@@ -188,11 +197,14 @@ def planejar(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=Fals
               if r.rodada != rodada and r.status in ('concluida', 'pulada', 'recusada')}
     recusadas = [r for r in da_rodada if r.status == 'recusada']
     plano = Plano(habilidade, progresso, nivel, tempo, rodada, linhas,
-                  {r.ordem: r for r in da_rodada if r.status not in ('recusada', 'cancelada')}, {})
+                  {r.ordem: r for r in da_rodada if r.status not in ('recusada', 'cancelada')}, {},
+                  chances=list(chances))
 
     for ordem in range(1, QUANTIDADE + 1):
-        motivos = [r.motivo_recusa for r in recusadas if r.ordem == ordem]
-        plano.ajustes[ordem] = (limitar(nivel - motivos.count('dificil'), 4),
+        da_vaga = [r for r in recusadas if r.ordem == ordem]
+        motivos = [r.motivo_recusa for r in da_vaga]
+        dificeis = [r.nivel_usado - 1 for r in da_vaga if r.motivo_recusa == 'dificil']
+        plano.ajustes[ordem] = (limitar(min([nivel, *dificeis]), 4),
                                 limitar(tempo - motivos.count('tempo'), 3), motivos)
         aberta = plano.vagas.get(ordem)
         if aberta and aberta.status == 'gerada' and (aberta.nivel_usado, aberta.tempo_usado) != plano.ajustes[ordem][:2]:
@@ -245,9 +257,24 @@ def montar(plano):
     }
 
 
-def preencher(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=False):
+def nota(chances, nivel):
+    """A chance de a pessoa estar pelo menos no nível da tarefa (0 sem estimativa)."""
+    if not chances:
+        return Decimal('0')
+    return Decimal(str(chances[nivel - 1])).quantize(Decimal('0.0001'), ROUND_HALF_UP)
+
+
+def nivel_em_uso(usuario_id, competencia_id, nivel_forcado=None, gatilho=None):
+    """(nível das tarefas, estimativa). Com `gatilho`, grava a estimativa (nunca com o nível de teste)."""
+    estimativa = nivel_estimado.estimar(usuario_id, competencia_id)
+    if gatilho and not nivel_forcado:
+        nivel_estimado.registrar(usuario_id, competencia_id, gatilho, estimativa)
+    return nivel_forcado or estimativa.nivel, estimativa
+
+
+def preencher(usuario_id, habilidade, tempo, nivel, chances=(), nova_rodada=False):
     """Garante as vagas da rodada atual e devolve a sub-trilha. Quem chama faz o commit."""
-    plano = planejar(usuario_id, habilidade, tempo, nivel_forcado, nova_rodada)
+    plano = planejar(usuario_id, habilidade, tempo, nivel, chances, nova_rodada)
     for r in plano.vencidas:
         r.status, r.data_decisao = 'cancelada', agora()
     db.session.flush()  # libera as vagas antes de gravar as novas
@@ -259,7 +286,7 @@ def preencher(usuario_id, habilidade, tempo, nivel_forcado=None, nova_rodada=Fal
             usuario_id=usuario_id, atividade_id=atividade_id, competencia_id=habilidade.competencia_id,
             avaliacao_id=progresso.avaliacao_id if progresso else None, regra_usada=REGRA_SELECAO, status='gerada',
             habilidade_id=habilidade.id, rodada=plano.rodada, ordem=ordem, nivel_usado=n, tempo_usado=t,
-            nota=Decimal('0'),
+            nota=nota(plano.chances, n),
         )
         db.session.add(nova)
         plano.vagas[ordem] = nova
@@ -324,16 +351,72 @@ def gravar(func):
     return wrapper
 
 
+def habilidades_da(competencia_id):
+    return db.session.scalars(db.select(Habilidade).where(
+        Habilidade.competencia_id == competencia_id).order_by(Habilidade.ordem)).all()
+
+
+def preencher_com_nivel(usuario_id, habilidade, tempo, nivel, estimativa, forcado, nova_rodada=False):
+    """A sub-trilha com o nível em uso e as sugestões pendentes: uma ação pode ter feito o modelo sugerir
+    outro nível, e a pessoa decide sem outra chamada."""
+    return {**preencher(usuario_id, habilidade, tempo, nivel, estimativa.chances, nova_rodada),
+            **nivel_estimado.resumo(estimativa, forcado)}
+
+
+def preencher_competencia(usuario_id, competencia_id, tempo, forcado, gatilho):
+    nivel, estimativa = nivel_em_uso(usuario_id, competencia_id, forcado, gatilho)
+    subs = [preencher(usuario_id, h, tempo, nivel, estimativa.chances) for h in habilidades_da(competencia_id)]
+    return {'competencia_id': competencia_id, 'tempo': tempo, **nivel_estimado.resumo(estimativa, forcado),
+            'habilidades': subs}
+
+
 @gravar
 def selecionar_tarefas(usuario_id, competencia_id, nivel_usuario=None, *, tempo=None):
     if nivel_usuario is not None and inteiro(nivel_usuario, 'nivel_usuario') > 4:
         raise DadosInvalidos('nivel_usuario deve ser de 1 a 4.')
     exigir_competencia(usuario_id, competencia_id)
-    situacao = resolver_tempo(usuario_id, (tempo, nivel_usuario))
-    habilidades = db.session.scalars(db.select(Habilidade).where(
-        Habilidade.competencia_id == competencia_id).order_by(Habilidade.ordem)).all()
-    subs = [preencher(usuario_id, h, *situacao) for h in habilidades]
-    return {'competencia_id': competencia_id, 'tempo': situacao[0], 'habilidades': subs}
+    tempo, forcado = resolver_tempo(usuario_id, (tempo, nivel_usuario))
+    return preencher_competencia(usuario_id, competencia_id, tempo, forcado, 'abertura')
+
+
+def ler_aceitar(dados):
+    aceitar = dados.get('aceitar')
+    if type(aceitar) is not bool:
+        raise DadosInvalidos('Envie aceitar: true ou false.')
+    return aceitar
+
+
+@gravar
+def responder_retorno(usuario_id, competencia_id, dados, situacao):
+    """Resposta à sugestão de recomeçar um nível abaixo depois de uma ausência; devolve as tarefas."""
+    aceitar = ler_aceitar(dados)
+    exigir_competencia(usuario_id, competencia_id)
+    tempo, forcado = resolver_tempo(usuario_id, situacao)
+    estimativa = nivel_estimado.estimar(usuario_id, competencia_id)
+    if estimativa.sugestao_retorno is None:
+        raise Conflito('Não há sugestão de volta para responder.')
+    nivel_estimado.responder_volta(usuario_id, competencia_id, aceitar, estimativa)
+    return preencher_competencia(usuario_id, competencia_id, tempo, forcado, None)
+
+
+@gravar
+def responder_mudanca(usuario_id, competencia_id, dados, situacao):
+    """Resposta à sugestão do modelo de mudar de nível: aceitar passa ao nível sugerido (as tarefas ainda não
+    começadas são trocadas); recusar mantém o nível. `para`, opcional, é o nível que a pessoa viu: se a
+    sugestão mudou desde então, nada é gravado. Devolve as tarefas."""
+    aceitar = ler_aceitar(dados)
+    para = dados.get('para')
+    if para is not None and inteiro(para, 'para') > 4:
+        raise DadosInvalidos('para deve ser de 1 a 4.')
+    exigir_competencia(usuario_id, competencia_id)
+    tempo, forcado = resolver_tempo(usuario_id, situacao)
+    estimativa = nivel_estimado.estimar(usuario_id, competencia_id)
+    if estimativa.sugestao_mudanca is None:
+        raise Conflito('Não há sugestão de mudança de nível para responder.')
+    if para is not None and para != estimativa.sugestao_mudanca:
+        raise Conflito('A sugestão de nível mudou. Abra a trilha de novo para ver a atual.')
+    nivel_estimado.responder_mudanca(usuario_id, competencia_id, aceitar, estimativa)
+    return preencher_competencia(usuario_id, competencia_id, tempo, forcado, None)
 
 
 def consultar_tarefas(usuario_id, competencia_id, nivel_usuario=None):
@@ -345,11 +428,10 @@ def consultar_tarefas(usuario_id, competencia_id, nivel_usuario=None):
     if nivel_usuario is not None and inteiro(nivel_usuario, 'nivel_usuario') > 4:
         raise DadosInvalidos('nivel_usuario deve ser de 1 a 4.')
     exigir_competencia(usuario_id, competencia_id)
-    tempo, nivel = resolver_tempo(usuario_id, (None, nivel_usuario))  # sem tempo no corpo, só lê o perfil
-    habilidades = db.session.scalars(db.select(Habilidade).where(
-        Habilidade.competencia_id == competencia_id).order_by(Habilidade.ordem)).all()
-    planos = [planejar(usuario_id, h, tempo, nivel) for h in habilidades]
-    return {'competencia_id': competencia_id, 'tempo': tempo,
+    tempo, forcado = resolver_tempo(usuario_id, (None, nivel_usuario))  # sem tempo no corpo, só lê o perfil
+    nivel, estimativa = nivel_em_uso(usuario_id, competencia_id, forcado)
+    planos = [planejar(usuario_id, h, tempo, nivel, estimativa.chances) for h in habilidades_da(competencia_id)]
+    return {'competencia_id': competencia_id, 'tempo': tempo, **nivel_estimado.resumo(estimativa, forcado),
             'desatualizada': any(p.desatualizado for p in planos),
             'habilidades': [montar(p) for p in planos]}
 
@@ -430,10 +512,11 @@ def decidir(usuario_id, recomendacao_id, dados, situacao):
     if rec is None:
         raise NaoEncontrado('Recomendação não encontrada.')
     habilidade = obter_habilidade(usuario_id, rec.habilidade_id)
-    situacao = resolver_tempo(usuario_id, situacao)
+    tempo, forcado = resolver_tempo(usuario_id, situacao)
     if rec.rodada != rodada_atual(historico(usuario_id, habilidade.id)):
         raise Conflito('Esta tarefa não é da rodada atual.')
-    if rec.status != status:
+    mudou = rec.status != status
+    if mudou:
         if rec.status not in ('gerada', 'aceita', 'em_andamento'):
             raise Conflito('Esta tarefa já foi decidida.')
         rec.status = status
@@ -447,23 +530,27 @@ def decidir(usuario_id, recomendacao_id, dados, situacao):
                 rec.data_inicio = rec.data_inicio or rec.data_decisao - timedelta(seconds=duracao)
                 salvar_resultado(rec, escolhidas, utilidade)
     elif status == 'em_andamento' and rec.data_inicio is None:
-        rec.data_inicio = agora()
-    return preencher(usuario_id, habilidade, *situacao)
+        rec.data_inicio, mudou = agora(), True
+    # repetir a mesma decisão não é outra interação: só recalcula
+    nivel, estimativa = nivel_em_uso(usuario_id, habilidade.competencia_id, forcado,
+                                     GATILHO_DA_DECISAO[status] if mudou else None)
+    return preencher_com_nivel(usuario_id, habilidade, tempo, nivel, estimativa, forcado)
 
 
 @gravar
 def refazer(usuario_id, habilidade_id, situacao):
     habilidade = obter_habilidade(usuario_id, habilidade_id)
-    situacao = resolver_tempo(usuario_id, situacao)
+    tempo, forcado = resolver_tempo(usuario_id, situacao)
     if not historico(usuario_id, habilidade_id):
         raise Conflito('Esta sub-trilha ainda não tem tarefas.')
-    return preencher(usuario_id, habilidade, *situacao, True)
+    nivel, estimativa = nivel_em_uso(usuario_id, habilidade.competencia_id, forcado, 'refazer')
+    return preencher_com_nivel(usuario_id, habilidade, tempo, nivel, estimativa, forcado, nova_rodada=True)
 
 
 @gravar
 def desfazer_refazer(usuario_id, habilidade_id, situacao):
     habilidade = obter_habilidade(usuario_id, habilidade_id)
-    situacao = resolver_tempo(usuario_id, situacao)
+    tempo, forcado = resolver_tempo(usuario_id, situacao)
     linhas = historico(usuario_id, habilidade_id)
     rodada = rodada_atual(linhas)
     novas = [r for r in linhas if r.rodada == rodada and r.status != 'cancelada']
@@ -473,4 +560,5 @@ def desfazer_refazer(usuario_id, habilidade_id, situacao):
     for r in novas:
         r.status, r.data_decisao = 'cancelada', agora()
     db.session.flush()
-    return preencher(usuario_id, habilidade, *situacao)
+    nivel, estimativa = nivel_em_uso(usuario_id, habilidade.competencia_id, forcado, 'desfazer')
+    return preencher_com_nivel(usuario_id, habilidade, tempo, nivel, estimativa, forcado)
