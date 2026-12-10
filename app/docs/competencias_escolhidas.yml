@@ -86,7 +86,7 @@ responses:
               O modelo de nível dá outro nível e sugere mudar. Aparece depois de 3 tarefas concluídas,
               recusadas ou puladas desde que o nível foi definido (nivelamento ou resposta a uma
               sugestão), e não junto com `sugestao_retorno`. `direcao` é `descer` ou `subir`; `motivo` é
-              uma frase curta com o que mais pesou. Responda em
+              uma frase geral, que só muda com o nível sugerido. Responda em
               POST /api/usuarios/me/competencias/{id}/nivel/mudanca.
             properties:
               nivel:

@@ -6,8 +6,8 @@ perfil e o que ela fez com as tarefas (nivel_entradas.py). O modelo é recalcula
 
 O nível em uso só muda por escolha da pessoa (decisão de 09/12/2026):
   * o nivelamento concluído define o nível em uso;
-  * quando o nível do modelo é outro, a pessoa recebe a sugestão de mudar (sugestao_mudanca), com o motivo
-    (nivel_motivo.py), e aceita ou continua no nível. A sugestão só aparece depois de
+  * quando o nível do modelo é outro, a pessoa recebe a sugestão de mudar (sugestao_mudanca), com uma frase
+    geral (MOTIVO_DA_MUDANCA), e aceita ou continua no nível. A sugestão só aparece depois de
     DECISOES_ENTRE_SUGESTOES tarefas concluídas, recusadas ou puladas desde que o nível foi definido (pelo
     nivelamento ou por uma resposta), para não perguntar de novo logo depois de uma resposta;
   * ausência nunca baixa o nível. Quem volta depois de DIAS_PARA_SUGERIR_VOLTA dias sem nada na competência
@@ -29,12 +29,14 @@ import sqlalchemy as sa
 
 from app.extensions import db
 from app.models import EstimativaNivel, Nivel
-from app.services import nivel_entradas, nivel_motivo
+from app.services import nivel_entradas
 from app.services.nivel_modelo import ModeloNivel
 
 ARQUIVO_MODELO = Path(__file__).resolve().parent.parent / 'data' / 'nivel' / 'modelo_nivel_v1.json'
 DIAS_PARA_SUGERIR_VOLTA = 14
 DECISOES_ENTRE_SUGESTOES = 3
+# A frase da janela de mudança de nível: a mesma para qualquer histórico, só o nível sugerido muda.
+MOTIVO_DA_MUDANCA = 'De acordo com o seu histórico, o nível {} parece combinar mais com você agora.'
 GATILHOS_QUE_SEMPRE_GRAVAM = ('inicio', 'conclusao', 'recusa', 'pulo')
 GATILHOS_DE_RESPOSTA = ('retorno', 'mudanca')  # linhas que gravam uma resposta da pessoa a uma sugestão
 CASAS = 4  # das chances gravadas
@@ -109,7 +111,7 @@ class Estimativa:
     entradas: dict
     sugestao_retorno: 'int | None'  # nível sugerido depois de uma ausência, ainda sem resposta
     sugestao_mudanca: 'int | None' = None  # o nível do modelo, sugerido à pessoa e ainda sem resposta
-    motivo: 'str | None' = None  # por que sugerir sugestao_mudanca (nivel_motivo.py)
+    motivo: 'str | None' = None  # a frase mostrada com sugestao_mudanca
 
     def chance(self, nivel):
         return self.chances[nivel - 1]
@@ -149,13 +151,6 @@ def nivel_definido(usuario_id, competencia_id, agora=None):
                         or (nivelado_em is not None and nivelado_em > ultima.criado_em)):
         return nivelamento.nivel_id, desde
     return (ultima.nivel_vigente if ultima else None), desde
-
-
-def referencia(usuario_id, competencia_id, entradas, agora=None):
-    """As entradas da última estimativa em que o modelo dava o nível em uso; sem ela, as de quem não tem
-    histórico. É com elas que nivel_motivo compara as de agora."""
-    linha = _ultima(usuario_id, competencia_id, agora, EstimativaNivel.nivel_modelo == EstimativaNivel.nivel_vigente)
-    return linha.entradas if linha else nivel_motivo.sem_historico(entradas)
 
 
 def inicio_da_volta(usuario_id, competencia_id, agora=None):
@@ -199,8 +194,7 @@ def estimar(usuario_id, competencia_id, agora=None):
     if (nivel_modelo != nivel and retorno is None
             and _decisoes_desde(usuario_id, competencia_id, desde, agora) >= DECISOES_ENTRE_SUGESTOES):
         mudanca = nivel_modelo
-        motivo = nivel_motivo.motivo(modelo(), entradas, referencia(usuario_id, competencia_id, entradas, agora),
-                                     nivel, nivel_modelo)
+        motivo = MOTIVO_DA_MUDANCA.format(nivel_modelo)
     return Estimativa(nivel=nivel, origem='modelo' if nivel == nivel_modelo else 'mantido',
                       nivel_modelo=nivel_modelo, chances=chances, entradas=entradas,
                       sugestao_retorno=retorno, sugestao_mudanca=mudanca, motivo=motivo)

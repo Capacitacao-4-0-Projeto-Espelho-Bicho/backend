@@ -7,7 +7,7 @@ Branches `feat/nivel-rf` e `feat/nivel-escolha` (que parte dela), 09/12/2026. O 
 
 O nível usado para escolher as tarefas deixa de ser só o do nivelamento. O **modelo de nível** (random forest
 `nivel_rf_v1`) é recalculado a cada interação a partir do nivelamento e do que a pessoa fez com as tarefas. Quando ele
-dá outro nível, a pessoa recebe a **sugestão de mudar, com o motivo**, e escolhe entre mudar e continuar no nível
+dá outro nível, a pessoa recebe a **sugestão de mudar**, e escolhe entre mudar e continuar no nível
 (`feat/nivel-escolha`; em `feat/nivel-rf` o nível mudava sozinho).
 
 ## Antes e depois
@@ -33,21 +33,18 @@ regra antiga tiraria mais um nível.
 - O modelo novo **substitui** o de 07/12 (chance de concluir em cada nível).
 - Limiar de **70%** sobre P(nível >= L). O nível 1 tem sempre 100%, então sempre há um nível.
 - ~~O nível mostrado no app passa a ser o do modelo.~~ Trocado na `feat/nivel-escolha`: quando o modelo dá outro
-  nível, o app mostra uma janela, como a de abrir uma tarefa, com o motivo e duas saídas: mudar de nível ou continuar
+  nível, o app mostra uma janela, como a de abrir uma tarefa, com uma frase geral e duas saídas: mudar de nível ou continuar
   no mesmo.
 - Ausência nunca baixa o nível; o app só sugere um nível mais leve, para incentivar a pessoa a voltar.
 - Treinado só com dados simulados por enquanto.
 
-Escolhas minhas, fáceis de trocar (constantes no topo de `app/services/nivel_estimado.py` e
-`app/services/nivel_motivo.py`):
+Escolhas minhas, fáceis de trocar (constantes no topo de `app/services/nivel_estimado.py`):
 
 - sugestão de volta depois de **14 dias** (`DIAS_PARA_SUGERIR_VOLTA`);
 - uma sugestão do modelo só aparece depois de **3 tarefas** concluídas, recusadas ou puladas desde que o nível foi
   definido (`DECISOES_ENTRE_SUGESTOES`). "Definido" é o nivelamento ou uma resposta a uma sugestão. Assim, quem
   responde não recebe a mesma pergunta logo em seguida;
-- um nivelamento novo define o nível em uso sem sugestão;
-- o motivo só cita um grupo de entradas que mude a chance em pelo menos **2 pontos** (`EFEITO_MINIMO`). Sem nenhum,
-  vale uma frase geral.
+- um nivelamento novo define o nível em uso sem sugestão.
 
 ## Mudança de nível por escolha (`feat/nivel-escolha`)
 
@@ -65,20 +62,9 @@ em uso; só uma resposta aceita ou um nivelamento o troca.
 Quem recusa recebe a sugestão de novo depois de mais 3 tarefas, se o modelo ainda der outro nível. A sugestão é o nível
 do modelo, mesmo que fique a dois níveis do atual (na simulação pela API, 4 recusas "difícil" no nível 3 sugerem o 1).
 
-**O motivo** (`app/services/nivel_motivo.py`). As entradas são divididas em grupos: desistências, conclusões, notas,
-nível das tarefas concluídas e tempo do perfil. Para cada grupo, as entradas voltam ao que eram na última estimativa
-em que o modelo dava o nível em uso, ou, sem ela, ao de quem não tem histórico, e o modelo estima de novo. O grupo que
-mais desfaz a mudança vira a frase, com os valores de agora. Numa descida, a chance olhada é a do nível em uso; numa
-subida, a do nível sugerido. Um grupo que mudou no sentido contrário (por exemplo, nota que subiu numa descida) não
-vira motivo. Exemplos pela API, com o modelo de verdade:
-
-| Situação | Sugestão | Motivo |
-|---|---|---|
-| Nível 3, 3 recusas "difícil" | Nível 2 | "Você recusou ou pulou três tarefas nos últimos 14 dias." |
-| Nível 3, 3 tarefas puladas | Nível 2 | "Você recusou ou pulou três tarefas nos últimos 14 dias." |
-| Nível 1, 3 conclusões com nota máxima | Nível 3 | "Sua nota média nas últimas tarefas concluídas foi 100%." |
-| Nível 3, 3 conclusões com nota máxima | Nível 4 | "Sua nota média nas últimas tarefas concluídas foi 100%." |
-| Nível 3, 5 conclusões com nota mínima | nenhuma | (o modelo continua no 3) |
+**A frase da janela** (`MOTIVO_DA_MUDANCA`, em `app/services/nivel_estimado.py`) é geral e não aponta a causa:
+"De acordo com o seu histórico, o nível 2 parece combinar mais com você agora." Só o número do nível muda. Ela vai no
+campo `motivo` da API e fica gravada em `estimativa_nivel.motivo` quando a pessoa responde.
 
 **A volta depois de uma ausência** continua como antes, com uma diferença. Aceita, ela passa a ser o nível em uso e
 não expira sozinha depois de 3 conclusões. Depois de 3 tarefas, se o modelo der o nível de antes, a pessoa recebe a
@@ -135,7 +121,7 @@ para `app/data/nivel/` e `avaliador_nivel.py` para `app/services/nivel_modelo.py
 | `app/services/nivel_entradas.py` | Lê do banco as 13 entradas de uma pessoa numa competência (`ler`) |
 | `app/services/nivel_estimado.py` | O nível em uso, a sugestão de volta, a gravação das estimativas e o resumo para a API |
 | `app/docs/responder_retorno.yml` | Swagger da rota nova |
-| `tests/test_nivel_estimado.py` | Testes do modelo, das entradas, do motivo e da API |
+| `tests/test_nivel_estimado.py` | Testes do modelo, das entradas e da API |
 | `docs/mudancas-modelo-nivel.md` | Este documento |
 
 Na `feat/nivel-escolha`:
@@ -143,7 +129,6 @@ Na `feat/nivel-escolha`:
 | Arquivo | O que faz |
 |---|---|
 | `db/migrations/010_mudanca_nivel.sql` | Aceita `gatilho = 'mudanca'` e `origem` `mudanca_aceita` / `mudanca_recusada`, e cria a coluna `motivo`. Pode rodar de novo |
-| `app/services/nivel_motivo.py` | O motivo de uma sugestão do modelo, em uma frase |
 | `app/docs/responder_mudanca.yml` | Swagger da rota `.../nivel/mudanca` |
 
 ## Arquivos alterados
@@ -165,7 +150,7 @@ Na `feat/nivel-escolha`:
 Na `feat/nivel-escolha`:
 
 - **`app/services/nivel_estimado.py`**: o nível em uso passa a ser guardado (`nivel_definido`) em vez de seguir o
-  modelo. Novos: `sugestao_mudanca` e `motivo` em `Estimativa`, `responder_mudanca()`, `referencia()` e o campo
+  modelo. Novos: `sugestao_mudanca` e `motivo` em `Estimativa`, `responder_mudanca()` e o campo
   `sugestao_mudanca` no `resumo()`. Sai `nivel_da_volta()` e `CONCLUSOES_COM_VOLTA`: a volta aceita fica até a
   pessoa aceitar outra sugestão.
 - **`app/services/recomendador.py`**: nova função `responder_mudanca()`. Concluir, recusar, pular, refazer e desfazer
